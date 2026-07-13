@@ -1,0 +1,106 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Fetch the toolchain from Bartman's amiga-debug VS Code extension,
+      # which bundles a Linux build of m68k-amiga-elf-gcc + elf2hunk under
+      # bin/linux/. See project_diskpart_bebbo_hang memory for why Bartman
+      # (not Bebbo's amiga-gcc) is the toolchain of record here.
+      - name: Cache Bartman toolchain
+        id: bartman-cache
+        uses: actions/cache@v4
+        with:
+          path: bartman
+          key: bartman-amiga-debug-1.8.2
+
+      - name: Fetch Bartman toolchain
+        if: steps.bartman-cache.outputs.cache-hit != 'true'
+        env:
+          BARTMAN_VERSION: 1.8.2
+        run: |
+          curl -fsSL -o bartman.vsix \
+            "https://bartmanabyss.gallery.vsassets.io/_apis/public/gallery/publisher/bartmanabyss/extension/amiga-debug/${BARTMAN_VERSION}/assetbyname/Microsoft.VisualStudio.Services.VSIXPackage"
+          unzip -q bartman.vsix -d bartman
+          rm bartman.vsix
+
+      - name: Build with Bartman toolchain
+        run: |
+          BARTMAN="$PWD/bartman/extension/bin/linux"
+          # .vsix stores binaries as 0666; restore +x on every toolchain
+          # executable, including the target-internal cross-as that
+          # gcc invokes from opt/m68k-amiga-elf/bin/.
+          chmod +x "$BARTMAN/elf2hunk"
+          find "$BARTMAN/opt/bin" \
+               "$BARTMAN/opt/libexec" \
+               "$BARTMAN/opt/m68k-amiga-elf/bin" \
+               -type f -exec chmod +x {} +
+          make BARTMAN="$BARTMAN"
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: NewInstall
+          path: |
+            out/NewInstall
+            out/NewInstall.exe
+            out/newinstall.library
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download built binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: NewInstall
+          path: out
+
+      - name: Set release date
+        id: date
+        run: echo "DATE=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Create LHA archive
+        run: |
+          ARCHIVE="NewInstall-${{ steps.date.outputs.DATE }}-PROTO.lha"
+          python3 support/make_lha.py "$ARCHIVE" \
+            "NewInstall/NewInstall:out/NewInstall" \
+            "Libs/newinstall.library:out/newinstall.library" \
+            "NewInstall/README.md:README.md"
+          ls -lh "$ARCHIVE"
+
+      - name: Delete previous PROTO release (if any)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete proto --yes 2>/dev/null || true
+          git push --delete origin proto 2>/dev/null || true
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create proto \
+            --title "NewInstall ${{ steps.date.outputs.DATE }} PROTO" \
+            --notes "Automated prototype build from commit \`${{ github.sha }}\`." \
+            --prerelease \
+            "NewInstall-${{ steps.date.outputs.DATE }}-PROTO.lha"

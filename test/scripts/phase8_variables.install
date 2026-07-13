@@ -1,0 +1,40 @@
+; phase8_variables.install -- verifies the corrected variable model
+; (bare names, matching real Installer.guide -- no $/# read/write sigil
+; actually exists in the real language) alongside backward-compat for
+; this project's own earlier $var/#var test scripts, plus the
+; string-substitution operator position and @icon pre-set variable.
+
+; bare-name set + bare-name read (the REAL, dominant real-world convention)
+(set exec-version 5)
+(if (< exec-version 37)
+	(message "bare-var-lt-ok")
+	(message "bare-var-lt-FAIL")
+)
+(set exec-version (+ exec-version 100))
+(message exec-version)          ; expect 105
+
+; #-prefixed name (also just a bare name in real Installer, per the guide's
+; own style advice -- not special syntax)
+(set #NoUp "No, Don't update")
+(message #NoUp)                 ; expect "No, Don't update"
+
+; legacy $var read still works (this project's own earlier convention,
+; must not regress)
+(set #counter 0)
+(set #counter (+ $counter 1))
+(message $counter)              ; expect 1
+
+; string-substitution operator position: zero-substitution case (the
+; common real-world idiom that previously evaluated to "")
+(message ("plain-string-no-subst"))
+
+; string-substitution with %s and %ld
+(set #name "World")
+(message ("Hello %s, the answer is %ld" #name 42))
+
+; @icon pre-defined variable (should be the script's own path, not the
+; literal text "@icon")
+(message @icon)
+
+(message "all done")
+(complete 0)

@@ -1,0 +1,434 @@
+#include <exec/types.h>
+#include <exec/memory.h>
+#include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <intuition/intuition.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/intuition.h>
+
+#include "runscript.h"
+#include "arena.h"
+#include "parser.h"
+#include "eval.h"
+#include "env.h"
+#include "userlevel_window.h"
+#include "../lib/niapi.h"
+
+extern struct Library *NewInstallBase;
+
+static BOOL StrEqCI(STRPTR a, STRPTR b)
+{
+	for (;;) {
+		char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+		char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+		if (ca != cb)
+			return FALSE;
+		if (!*a)
+			return TRUE;
+		a++; b++;
+	}
+}
+
+static BOOL EndsWithCI(STRPTR s, STRPTR suffix)
+{
+	ULONG slen = 0, suflen = 0;
+	STRPTR p;
+	for (p = s; *p; p++) slen++;
+	for (p = suffix; *p; p++) suflen++;
+	if (suflen > slen)
+		return FALSE;
+	{
+		STRPTR a = s + (slen - suflen), b = suffix;
+		while (*a) {
+			char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+			char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+			if (ca != cb)
+				return FALSE;
+			a++; b++;
+		}
+		return TRUE;
+	}
+}
+
+/* Package name is derived from the script's own CONTAINING DIRECTORY,
+ * not its filename (a real PACKAGE-declaring primitive/convention is a
+ * later-phase concern). Real Aminet archives overwhelmingly ship a
+ * generic script filename -- often literally just "Install", no
+ * distinguishing name at all (found via DiskSalv4's own script) -- so
+ * using the bare filename meant two different real archives that both
+ * happen to ship an "Install" script (extremely common) collided under
+ * the identical tracked package name "Install", making LIST/UNINSTALL
+ * ambiguous between them. The archive's own containing directory
+ * ("DiskSalv4", "RTGMaster") is always the actual descriptive,
+ * human-meaningful name instead. Falls back to the old script-filename
+ * behavior (stripping a trailing ".install") only if the script has no
+ * real containing directory to speak of -- sitting directly at a bare
+ * volume root (e.g. "SYS:Install"), where the "directory" would
+ * otherwise just be the volume name itself ("SYS"), equally
+ * meaningless. */
+static VOID DerivePkgName(STRPTR scriptPath, char *out, ULONG outSize)
+{
+	STRPTR fileStart = scriptPath;
+	STRPTR dirStart = NULL;
+	char dirSepBefore = 0;
+	STRPTR base;
+	STRPTR p;
+	ULONG len, i;
+
+	for (p = scriptPath; *p; p++) {
+		if (*p == '/' || *p == ':') {
+			dirStart = fileStart;
+			dirSepBefore = *p;
+			fileStart = p + 1;
+		}
+	}
+
+	if (dirStart && dirSepBefore == '/') {
+		STRPTR dirEnd = fileStart - 1; /* the '/' right before fileStart */
+		base = dirStart;
+		len = (ULONG)(dirEnd - dirStart);
+	} else {
+		base = fileStart;
+		len = 0;
+		for (p = base; *p; p++) len++;
+		if (EndsWithCI(base, (STRPTR)".install"))
+			len -= 8;
+	}
+
+	if (len >= outSize)
+		len = outSize - 1;
+	for (i = 0; i < len; i++)
+		out[i] = base[i];
+	out[len] = '\0';
+}
+
+VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLevel)
+{
+	BPTR lock;
+	BPTR dirLock = 0, oldDir = 0;
+	BOOL dirChanged = FALSE;
+	struct FileInfoBlock *fib;
+	BPTR fh;
+	UBYTE *buf;
+	LONG size;
+	char pkgName[NI_MAX_NAME];
+	struct Arena arena;
+	struct Parser parser;
+	struct SExpr **program;
+	UWORD count, i;
+	struct NIEnv *env; /* arena-allocated, not a C-stack local -- see env.h's NI_ENV_MAX comment */
+	struct EvalCtx ctx;
+
+	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
+	if (!NewInstallBase) {
+		Printf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		return;
+	}
+
+	lock = Lock(scriptPath, ACCESS_READ);
+	if (!lock) {
+		Printf("Cannot find script: %s\n", (ULONG)scriptPath);
+		goto closeLib;
+	}
+
+	/* Real Installer scripts commonly reference bundled files via paths
+	 * relative to the archive's own directory -- e.g. RTGMaster's own
+	 * `(copylib (source "libs/rtgmaster.library") (dest "libs:"))`.
+	 * Found via testing a real script whose relative-path copylib
+	 * silently failed (and read a bogus 0.0 "version currently
+	 * installed" for the SOURCE file too) because the process's current
+	 * directory was never pointed at the script's own directory.
+	 * ParentDir()+CurrentDir() fixes this for both launch paths (CLI
+	 * argument, main.c's WBStartup-derived path) since scriptPath is a
+	 * full path either way. Restored at closeLib on every exit path. */
+	dirLock = ParentDir(lock);
+	if (dirLock) {
+		oldDir = CurrentDir(dirLock);
+		dirChanged = TRUE;
+	}
+
+	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+	if (!fib) {
+		UnLock(lock);
+		goto closeLib;
+	}
+	Examine(lock, fib);
+	size = fib->fib_Size;
+	UnLock(lock);
+	FreeMem(fib, sizeof(struct FileInfoBlock));
+
+	buf = AllocMem((ULONG)size + 1, MEMF_ANY);
+	if (!buf)
+		goto closeLib;
+
+	fh = Open(scriptPath, MODE_OLDFILE);
+	if (!fh) {
+		FreeMem(buf, (ULONG)size + 1);
+		Printf("Cannot open script: %s\n", (ULONG)scriptPath);
+		goto closeLib;
+	}
+	Read(fh, buf, size);
+	buf[size] = '\0';
+	Close(fh);
+
+	ArenaInit(&arena);
+	ParserInit(&parser, (STRPTR)buf, &arena);
+	program = ParseProgram(&parser, &count);
+
+	FreeMem(buf, (ULONG)size + 1); /* fully tokenized into the arena by now, source no longer needed */
+
+	if (parser.error)
+		Printf("Warning: script has a syntax error -- running what parsed before it.\n");
+
+	/* Prefer a launching icon's own APPNAME tooltype (real Installer.guide:
+	 * "Name of the application being installed... This MUST be given")
+	 * over the directory-derived heuristic below when available -- found
+	 * live via a real ToolManager archive whose script sits at
+	 * ".../ToolManager/Install/Install_ToolManager": the immediate
+	 * containing directory is itself just "Install" (as generic/
+	 * meaningless as the bare-script-filename case DerivePkgName was
+	 * originally built to avoid for DiskSalv4), so LIST showed "Install"
+	 * instead of "ToolManager". A CLI-argument launch has no icon at all
+	 * (appName is NULL then), so falls through to the existing heuristic
+	 * unchanged. */
+	if (appName && appName[0]) {
+		ULONG i;
+		for (i = 0; appName[i] && i < sizeof(pkgName) - 1; i++)
+			pkgName[i] = appName[i];
+		pkgName[i] = '\0';
+	} else {
+		DerivePkgName(scriptPath, pkgName, sizeof(pkgName));
+	}
+
+	env = ArenaAlloc(&arena, sizeof(struct NIEnv));
+	if (!env) {
+		Printf("Cannot allocate environment for %s\n", (ULONG)(STRPTR)pkgName);
+		ArenaFree(&arena);
+		goto closeLib;
+	}
+	EnvInit(env);
+	ctx.env = env;
+	ctx.arena = &arena;
+	ctx.done = FALSE;
+	ctx.success = FALSE;
+	ctx.lastFailed = FALSE;
+	ctx.onErrorExpr = NULL;
+	ctx.nprocs = 0;
+	ctx.lastAskDirResult = NULL;
+	ctx.exitMessage = NULL;
+	ctx.exitQuiet = FALSE;
+
+	/* @icon: per the real Installer.guide's "Pre-Defined Variables" node,
+	 * "the full pathname of the icon used to start the Installer... on a
+	 * Shell start [it] will contain the full path to the script" -- for
+	 * both our launch paths (CLI argument, or main.c's WBStartup-derived
+	 * path for a Workbench double-click) scriptPath already is exactly
+	 * that. Real scripts depend on this early (e.g. RTGMaster's own
+	 * `(expandpath @icon)`) -- found via testing a real script that
+	 * otherwise ran to completion without doing anything, because @icon
+	 * was silently read as its own literal text instead of a real path. */
+	EnvSet(env, (STRPTR)"@icon", scriptPath);
+
+	/* @app-name: per the real Installer.guide's "Standard Invocation"
+	 * node, a launching Project icon's APPNAME tooltype ("This MUST be
+	 * given" -- appears in the startup screen) -- see main.c's
+	 * RunFromWorkbench. Plenty of real scripts set @app-name themselves
+	 * instead (e.g. AmiSSL's own `(set @app-name "AmiSSL")`), which
+	 * still works fine layered on top of this (a later `set` simply
+	 * overwrites it) -- this only matters for scripts (like ToolManager's)
+	 * that never set it themselves at all, relying entirely on the
+	 * icon's tooltype the way real Installer does. No icon at all (a
+	 * plain CLI-argument launch) leaves this "", same as before. */
+	EnvSet(env, (STRPTR)"@app-name", appName ? appName : (STRPTR)"");
+
+	/* @language: per the real Installer.guide's "Standard Invocation"/
+	 * "Pre-Defined Variables" nodes: a LANGUAGE tooltype "sets the
+	 * variable @language", but "the current locale as set by the OS
+	 * will automatically be used if no language has been specified...
+	 * The default value for @language is the name of the current locale
+	 * or 'english' if there isn't any available." Previously never set
+	 * by this interpreter at all (every script had to do AmiSSL's own
+	 * manual `(set @language (getenv "Language"))` dance to get a
+	 * working value) -- found necessary via a real ToolManager icon
+	 * whose LANGUAGE=english tooltype is the ONLY thing that tells its
+	 * script `(if (<> @language "english") (execute @language (safe)))`
+	 * not to try translating into a locale with no matching catalog. */
+	if (language && language[0]) {
+		EnvSet(env, (STRPTR)"@language", language);
+	} else {
+		char langBuf[64];
+		if (GetVar((STRPTR)"Language", (STRPTR)langBuf, sizeof(langBuf), 0) < 0)
+			EnvSet(env, (STRPTR)"@language", (STRPTR)"english");
+		else
+			EnvSet(env, (STRPTR)"@language", (STRPTR)langBuf);
+	}
+
+	/* @user-level: per the real Installer.guide's "Pre-Defined Variables"
+	 * node ("0 for novice, 1 for average, 2 for expert") and its own
+	 * invocation docs ("The Default is NOVICE") -- this interpreter has
+	 * no separate NOVICE-mode auto-answer behavior of its own (it always
+	 * prompts), so this only matters for scripts that branch on
+	 * @user-level directly (e.g. ClassAct2Demo's `(= @user-level 2)`
+	 * expert-mode re-prompt check) -- previously unset entirely, reading
+	 * back as "" (never equal to any of the documented 0/1/2 checks).
+	 * userLevel (from a launching icon's DEFUSER/MINUSER tooltype, a
+	 * NOVICE/AVERAGE/EXPERT string) overrides the "0" default if given
+	 * -- see main.c's RunFromWorkbench. */
+	{
+		LONG defaultLevel = 0;
+		LONG chosenLevel;
+		enum UserLevelResult ulr;
+
+		if (userLevel && userLevel[0]) {
+			if (StrEqCI(userLevel, (STRPTR)"AVERAGE")) defaultLevel = 1;
+			else if (StrEqCI(userLevel, (STRPTR)"EXPERT")) defaultLevel = 2;
+		}
+
+		/* Per the user's own explicit direction (task #8 of the
+		 * GUI-polish backlog): real Installer ALWAYS shows its own
+		 * "Set Installation Mode" screen at the very start of every
+		 * install -- this interpreter previously just silently adopted
+		 * whatever a launching icon's DEFUSER tooltype said (or Novice,
+		 * with no icon at all) with no way to pick anything else
+		 * interactively. Always shown, matching this codebase's
+		 * established "always ask, never auto-skip" philosophy (see
+		 * prim_startup.c/prim_control.c's own comments on the same
+		 * point) rather than trying to replicate real Installer's own
+		 * user-level-based suppression rules. Fail-open to defaultLevel
+		 * (no popup, no abort) if the window genuinely can't be set up
+		 * -- a missing intuition/gadtools library shouldn't block a
+		 * real install. */
+		ulr = ShowUserLevelWindow(defaultLevel, &chosenLevel);
+		if (ulr == USERLEVEL_ABORTED) {
+			Printf("%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
+			ArenaFree(&arena);
+			goto closeLib;
+		}
+		if (ulr != USERLEVEL_OK)
+			chosenLevel = defaultLevel;
+
+		EnvSet(env, (STRPTR)"@user-level", FormatNumber(&arena, chosenLevel));
+	}
+
+	/* @installer-version: per the real Installer.guide's "Pre-Defined
+	 * Variables" node, "An integer representing the current version of
+	 * Installer. The value matches the one that getversion would return
+	 * for Installer." Previously never set at all, reading back as ""
+	 * -- ParseNum("") is 0, so ANY real script gating itself on a
+	 * minimum Installer version (e.g. ToolManager's own
+	 * `(if (>= @installer-version (+ 3 (* 43 65536))) ... (abort
+	 * "Installer 43.3 or better required!"))`) would abort immediately,
+	 * every time, regardless of what this interpreter actually
+	 * supports. 45<<16 | 1 ("45.1") matches this SDK's own dostags.h
+	 * header stamp ("Includes Release 45.1") as a real, citable modern
+	 * Installer version comfortably clearing any real-world script's
+	 * minimum-version gate. */
+	EnvSet(env, (STRPTR)"@installer-version", FormatNumber(&arena, (45L << 16) | 1));
+
+	/* @default-dest: per the real Installer.guide's "Pre-Defined
+	 * Variables" node, "The Installer's suggested location for
+	 * installing an application" -- a real, pre-populated value the
+	 * script can read (typically to seed its own askdir's own `default`
+	 * arg) and later overwrite once the user actually picks somewhere,
+	 * NOT left unset. Previously never initialized at all, so a
+	 * script's own `(default @default-dest)` (e.g. MUI's own askdir)
+	 * read back as an unset variable -- and this interpreter's
+	 * self-evaluating-bareword fallback for an unset symbol/varref (see
+	 * eval.c's Eval()) made THAT literal text, "@default-dest", the
+	 * askdir's own initial drawer path, not a sensible location.
+	 * Matches every real script's own observed convention of defaulting
+	 * to SYS: for a from-scratch install. */
+	EnvSet(env, (STRPTR)"@default-dest", (STRPTR)"SYS:");
+
+	ctx.session = NI_BeginInstall((STRPTR)pkgName, (STRPTR)"", scriptPath);
+	if (!ctx.session) {
+		Printf("Cannot begin install session for %s\n", (ULONG)(STRPTR)pkgName);
+		ArenaFree(&arena);
+		goto closeLib;
+	}
+
+	Printf("Installing %s...\n", (ULONG)(STRPTR)pkgName);
+	for (i = 0; i < count && !ctx.done; i++) {
+		Eval(&ctx, program[i]);
+		if (ctx.lastFailed) {
+			/* A failure not already caught by an explicit (trap ...)
+			 * still runs the (onerror ...) handler, if one has been
+			 * set -- matches how real scripts commonly use onerror as
+			 * a blanket handler without wrapping every statement in
+			 * trap. */
+			ctx.lastFailed = FALSE;
+			if (ctx.onErrorExpr)
+				Eval(&ctx, ctx.onErrorExpr);
+		}
+	}
+
+	/* Per the guide's "cs_exit" node: exit's own message strings "are
+	 * displayed" regardless of (quiet) -- only the generic "done with
+	 * installation" report below is what (quiet) skips. */
+	if (ctx.exitMessage) {
+		Printf("%s\n", (ULONG)ctx.exitMessage);
+		Flush(Output());
+	}
+
+	if (ctx.success || !ctx.done) {
+		/* Reaching EOF without an explicit complete/exit/abort still
+		 * commits -- Phase 2 has no onerror/trap to make "ran off the
+		 * end" a meaningful failure distinct from "ran off the end
+		 * after complete", and either way what's on disk is real and
+		 * should stay tracked. */
+		if (NI_CommitInstall(ctx.session)) {
+			if (!ctx.exitQuiet)
+				Printf("%s installed.\n", (ULONG)(STRPTR)pkgName);
+		} else {
+			Printf("Warning: %s ran, but the manifest failed to commit.\n", (ULONG)(STRPTR)pkgName);
+		}
+	} else {
+		/* Per the user's own explicit direction: an abort (whether from
+		 * a script's own `(abort ...)` call or a dialog's Abort option,
+		 * see prim_ask.c's askchoice) should offer to roll back
+		 * everything tracked so far, not just abandon it in place --
+		 * NI_AbortInstall alone left a real partial install (files,
+		 * assigns, tooltype edits, startup-sequence blocks) sitting on
+		 * disk with only a forensic .manifest.aborted record, no way to
+		 * actually undo it short of a manual UNINSTALL-shaped cleanup.
+		 * Same EasyRequestArgs Yes|No convention as askbool (rightmost
+		 * gadget = 0 = "No"). */
+		BOOL rollback = FALSE;
+		struct Library *IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
+		if (IntuitionBase) {
+			struct EasyStruct es;
+			char promptBuf[300];
+			ULONG pos = 0;
+			STRPTR p;
+			for (p = (STRPTR)"Installation of "; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+			for (p = pkgName; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+			for (p = (STRPTR)" was aborted.\n\nRoll back everything installed so far?"; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+			promptBuf[pos] = '\0';
+
+			es.es_StructSize = sizeof(struct EasyStruct);
+			es.es_Flags = 0;
+			es.es_Title = (STRPTR)"NewInstall";
+			es.es_TextFormat = (STRPTR)promptBuf;
+			es.es_GadgetFormat = (STRPTR)"Yes|No";
+			rollback = EasyRequestArgs(NULL, &es, NULL, NULL) != 0;
+			CloseLibrary(IntuitionBase);
+		}
+
+		if (rollback) {
+			NI_RollbackAbortedInstall(ctx.session);
+			Printf("%s installation aborted -- rolled back.\n", (ULONG)(STRPTR)pkgName);
+		} else {
+			NI_AbortInstall(ctx.session);
+			Printf("%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
+		}
+	}
+
+	ArenaFree(&arena);
+
+closeLib:
+	if (dirChanged)
+		UnLock(CurrentDir(oldDir));
+	CloseLibrary(NewInstallBase);
+	NewInstallBase = NULL;
+}

@@ -1,0 +1,54 @@
+; phase6_operators.install -- exercises the new comparison/arithmetic/
+; logical/bitwise/procedure/block primitives against real Installer.guide
+; semantics, not just parsing.
+
+(message (+ 3 5))              ; expect 8
+(message (- 10 3))             ; expect 7
+(message (* 2 3 4))            ; expect 24 (variadic)
+(message (/ 20 4))             ; expect 5
+(message (/ 5 0))              ; expect 0 (guarded divide-by-zero)
+
+(if (= 5 5) (message "eq-ok") (message "eq-FAIL"))
+(if (<> 5 6) (message "ne-ok") (message "ne-FAIL"))
+(if (< 9 10) (message "lt-ok") (message "lt-FAIL"))
+(if (> 10 9) (message "gt-ok") (message "gt-FAIL"))
+(if (<= 5 5) (message "le-ok") (message "le-FAIL"))
+(if (>= 5 5) (message "ge-ok") (message "ge-FAIL"))
+
+(if (AND 1 1) (message "and-ok") (message "and-FAIL"))
+(if (OR 0 1) (message "or-ok") (message "or-FAIL"))
+(if (NOT 0) (message "not-ok") (message "not-FAIL"))
+(if (XOR 1 0) (message "xor-ok") (message "xor-FAIL"))
+
+(message (BITAND 12 10))       ; expect 8
+(message (BITOR 12 10))        ; expect 14
+(message (BITXOR 12 10))       ; expect 6
+(message (BITNOT 0))           ; expect -1
+(message (shiftleft 1 4))      ; expect 16
+(message (shiftright 16 4))    ; expect 1
+(message (IN 5 0 1 2))         ; expect 5 (bits 0 and 2 set in 5 -> mask 5)
+
+; case-insensitivity check (real scripts use both cases)
+(if (and 1 1) (message "lowercase-and-ok") (message "lowercase-and-FAIL"))
+
+; if-block with multiple statements (real Installer's "block" mechanism:
+; wrap the statements in one more set of parens)
+(set #counter 0)
+(if (= 1 1)
+	(
+		(set #counter (+ $counter 1))
+		(set #counter (+ $counter 1))
+		(message (cat "block-ran, counter=" $counter))
+	)
+)
+
+; user-defined procedure with positional args + omitted-trailing-arg
+; "retains previous value" semantics (V42.7)
+(procedure P_ADDMUL #arg1 #arg2 #arg3
+	(* (+ $arg1 $arg2) $arg3)
+)
+(message (P_ADDMUL 1 2 3))     ; expect 9
+(message (P_ADDMUL 4 5))       ; expect 27 (arg3 stays 3 from the previous call)
+
+(message "all done")
+(complete)

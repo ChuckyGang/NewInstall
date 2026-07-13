@@ -1,0 +1,16 @@
+; phase7_complete_fix.install -- verifies (complete N) is a progress
+; indicator, not a terminator (the RTGMaster-found bug): real work AFTER
+; a (complete N) call must still run.
+(complete 10)
+(message "after complete 10 - should print")
+(makedir "SYS:Phase7Test")
+(complete 50)
+(message "after complete 50 - should print")
+(textfile
+	(dest "SYS:Phase7Test/marker.txt")
+	(data "phase7 ran past multiple complete() calls")
+)
+(complete 100)
+(message "after complete 100 - should print")
+(message "all done")
+(complete 0)

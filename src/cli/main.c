@@ -1,0 +1,505 @@
+/* NewInstall -- CLI dispatch.
+ *
+ * Phase 1: LIST/INFO/UNINSTALL/VERIFY subcommands, all querying/mutating
+ * the hand-written test manifests under test/manifests/ once copied to
+ * SYS:Prefs/NewInstall/packages/ on the booted system. Script-running
+ * (running an actual Installer-language .install file) arrives in
+ * Phase 2+. Argument parsing here is a simple whitespace tokenizer, not
+ * yet ReadArgs()-based (that polish is Phase 5, matching DiskPart's CLI
+ * convention).
+ */
+#include <exec/types.h>
+#include <exec/execbase.h>
+#include <exec/tasks.h>
+#include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <dos/dostags.h>
+#include <workbench/startup.h>
+#include <workbench/icon.h>
+#include <utility/tagitem.h>
+#include <intuition/intuition.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/icon.h>
+#include <proto/intuition.h>
+
+#include "../lib/niapi.h"
+#include "../version.h"
+
+struct ExecBase *SysBase;
+struct DosLibrary *DOSBase;
+struct Library *NewInstallBase;
+
+/* Set by _start() in support/gcc8_c_support.c before main() runs, when
+ * launched from Workbench (NULL on CLI launch or Bartman debug launcher). */
+struct WBStartup *WBStartupMsg;
+
+extern void CmdList(void);
+extern void CmdInfo(STRPTR pkgName);
+extern void CmdUninstall(STRPTR pkgName, ULONG flags);
+extern void CmdVerify(BOOL rebuildIndex);
+extern void RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLevel);
+
+static void printVersion(void)
+{
+	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
+	if (!NewInstallBase) {
+		Printf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		return;
+	}
+
+	Printf("%s: library version %lu\n",
+		(ULONG)(STRPTR)NEWINSTALL_LIBNAME, (ULONG)NI_GetLibraryVersion());
+
+	CloseLibrary(NewInstallBase);
+	NewInstallBase = NULL;
+}
+
+/* Printed at the very start of every run (both CLI and Workbench launch
+ * paths), unconditionally -- so a rebuilt-and-recopied binary is always
+ * immediately, visibly confirmed as such, rather than leaving any doubt
+ * about whether a fresh build actually took effect. */
+static void PrintBuildStamp(void)
+{
+	Printf("%s - built %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
+	Flush(Output());
+}
+
+static void printUsage(void)
+{
+	Printf("%s - %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
+	Printf("Usage:\n");
+	Printf("  NewInstall VERSION\n");
+	Printf("  NewInstall LIST\n");
+	Printf("  NewInstall INFO <package>\n");
+	Printf("  NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
+	Printf("  NewInstall VERIFY [REBUILDINDEX]\n");
+	Printf("  NewInstall <script>          (run an Installer-language script)\n");
+}
+
+static BOOL IsArgSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+/* Whitespace-delimited word extraction: advances *cursor past the word
+ * (and any trailing whitespace) and copies it (truncated to fit) into
+ * buf. Returns FALSE (buf untouched) once *cursor is exhausted.
+ *
+ * Must treat '\r'/'\n' as whitespace too, not just space/tab: GetArgStr()
+ * on a real CLI/Shell process includes the command line's trailing
+ * linefeed verbatim. Running "Installer" with no further arguments at
+ * all otherwise gave an args string of just "\n" -- skipping only
+ * space/tab left that newline looking like a genuine one-character
+ * "word", which fell through dispatch()'s unrecognized-keyword case
+ * straight into RunScript("\n"), printing a confusing empty-looking
+ * "Cannot find script: " instead of the intended usage banner (found
+ * via real hardware/Amiberry testing, not caught by fs-uae runs since
+ * those always passed an explicit script path). */
+/* Quoted words (`"MUI 3.8"`) are supported specifically because a real
+ * package name can legitimately contain a space -- APPNAME tooltips
+ * commonly look like "MUI 3.8", "ToolManager 3.1" (see runscript.c's
+ * own APPNAME-preferred pkgName logic) -- found needed live via a real
+ * user trying to `UNINSTALL` exactly such a package and having no way
+ * to name it as a single argument at all otherwise (the previous
+ * whitespace-only tokenizer would split it into two words, "MUI" and
+ * "3.8", neither matching the actual stored package name). A closing
+ * quote is optional at end-of-string (matches most real Shell/CLI
+ * quoting behavior); an unterminated quote just consumes to the end of
+ * input rather than erroring. */
+static BOOL NextWord(STRPTR *cursor, char *buf, ULONG bufSize)
+{
+	STRPTR p = *cursor;
+	ULONG i = 0;
+
+	while (IsArgSpace(*p))
+		p++;
+	if (!*p) {
+		*cursor = p;
+		return FALSE;
+	}
+
+	if (*p == '"') {
+		p++;
+		while (*p && *p != '"' && i < bufSize - 1)
+			buf[i++] = *p++;
+		buf[i] = '\0';
+		if (*p == '"')
+			p++;
+	} else {
+		while (*p && !IsArgSpace(*p) && i < bufSize - 1)
+			buf[i++] = *p++;
+		buf[i] = '\0';
+	}
+
+	while (IsArgSpace(*p))
+		p++;
+	*cursor = p;
+
+	return TRUE;
+}
+
+static BOOL WordEqCI(STRPTR a, STRPTR b)
+{
+	while (*a && *b) {
+		char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+		char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+		if (ca != cb)
+			return FALSE;
+		a++; b++;
+	}
+	return *a == *b;
+}
+
+/* Per the user's own explicit direction: if NewInstall stopped (crashed,
+ * was killed, lost power) mid-script, the user should always get a
+ * chance to roll it back, not have to remember `LIST`/`VERIFY` exist and
+ * that a stray `.manifest.partial` even means anything. That kind of
+ * stop can't show a dialog itself (the process is just dead), so the
+ * next best thing -- the next NewInstall launch -- checks for it.
+ * Scoped to a bare `NewInstall` launch with no arguments (confirmed
+ * with the user), not the general no-args-means-usage case being
+ * replaced -- it runs BEFORE printUsage(), then usage still prints
+ * after. Only NI_INCOMPLETE_PARTIAL entries are offered here (a
+ * genuinely still-open, crash-interrupted install) -- an already-
+ * NI_INCOMPLETE_ABORTED entry means the user was already asked and
+ * explicitly chose not to roll back (or predates this feature), so
+ * re-nagging about it every bare launch would just be noise. */
+static void CheckIncompleteInstalls(void)
+{
+	APTR incIter;
+	struct NIIncompleteInfo inc;
+	struct Library *IntuitionBase;
+
+	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
+	if (!NewInstallBase)
+		return;
+
+	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
+
+	incIter = NI_OpenIncompleteList();
+	if (incIter) {
+		while (NI_NextIncomplete(incIter, &inc)) {
+			BOOL rollback = FALSE;
+
+			if (inc.Status != NI_INCOMPLETE_PARTIAL)
+				continue;
+
+			if (IntuitionBase) {
+				struct EasyStruct es;
+				char promptBuf[300];
+				ULONG pos = 0;
+				STRPTR p;
+				for (p = (STRPTR)"NewInstall found an incomplete install of '"; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+				for (p = inc.Name; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+				for (p = (STRPTR)"'\n(likely left over from a crash or interrupted run).\n\nRoll it back now?"; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+				promptBuf[pos] = '\0';
+
+				es.es_StructSize = sizeof(struct EasyStruct);
+				es.es_Flags = 0;
+				es.es_Title = (STRPTR)"NewInstall";
+				es.es_TextFormat = (STRPTR)promptBuf;
+				es.es_GadgetFormat = (STRPTR)"Yes|No";
+				rollback = EasyRequestArgs(NULL, &es, NULL, NULL) != 0;
+			} else {
+				Printf("Incomplete install found: %s (%lu item(s) recorded) -- intuition.library unavailable, skipping.\n",
+					(ULONG)(STRPTR)inc.Name, (ULONG)inc.EntryCount);
+			}
+
+			if (rollback) {
+				NI_RollbackIncompleteByName(inc.Name);
+				Printf("%s: rolled back.\n", (ULONG)(STRPTR)inc.Name);
+			}
+		}
+		NI_CloseIncompleteList(incIter);
+	}
+
+	if (IntuitionBase)
+		CloseLibrary(IntuitionBase);
+	CloseLibrary(NewInstallBase);
+	NewInstallBase = NULL;
+}
+
+static void dispatch(STRPTR args)
+{
+	char word[NI_MAX_PATH]; /* NI_MAX_PATH, not NI_MAX_NAME: the fallback case is a script path */
+	STRPTR cursor = args;
+
+	PrintBuildStamp();
+
+	if (!NextWord(&cursor, word, sizeof(word))) {
+		CheckIncompleteInstalls();
+		printUsage();
+		return;
+	}
+
+	if (WordEqCI(word, (STRPTR)"VERSION")) {
+		printVersion();
+	} else if (WordEqCI(word, (STRPTR)"LIST")) {
+		CmdList();
+	} else if (WordEqCI(word, (STRPTR)"INFO")) {
+		char pkg[NI_MAX_NAME];
+		if (NextWord(&cursor, pkg, sizeof(pkg)))
+			CmdInfo(pkg);
+		else
+			Printf("Usage: NewInstall INFO <package>\n");
+	} else if (WordEqCI(word, (STRPTR)"UNINSTALL")) {
+		char pkg[NI_MAX_NAME];
+		if (NextWord(&cursor, pkg, sizeof(pkg))) {
+			char opt[16];
+			ULONG flags = 0;
+			while (NextWord(&cursor, opt, sizeof(opt))) {
+				if (WordEqCI(opt, (STRPTR)"FORCE"))
+					flags |= NIUF_FORCE;
+				else if (WordEqCI(opt, (STRPTR)"PRETEND"))
+					flags |= NIUF_DRYRUN;
+			}
+			CmdUninstall(pkg, flags);
+		} else {
+			Printf("Usage: NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
+		}
+	} else if (WordEqCI(word, (STRPTR)"VERIFY")) {
+		char opt[16];
+		BOOL rebuild = NextWord(&cursor, opt, sizeof(opt)) && WordEqCI(opt, (STRPTR)"REBUILDINDEX");
+		CmdVerify(rebuild);
+	} else {
+		/* Not a known subcommand keyword -- matches real Installer's
+		 * convention of "first arg is a script path", drop-in for
+		 * C:Installer. */
+		RunScript(word, NULL, NULL, NULL);
+	}
+}
+
+/* AmigaDOS's default process stack is only 4000 bytes (NP_StackSize's
+ * documented default) -- fine for Phase 1-3's primitives, but Phase 4's
+ * tooltype/startup primitives carry large local buffers (icon.library
+ * tooltype arrays, S:startup-sequence line buffers) on top of the
+ * interpreter's own recursive Eval() depth, and blew through it: on a
+ * real boot this surfaced as an intermittent crash/hang (error #8000000x
+ * varying by build, or a silent lockup -- classic stack-smashing
+ * symptoms, not a deterministic logic bug). Rather than depend on
+ * whatever stack size happened to launch us (a CLI's default, or a
+ * Workbench icon's STACK= tooltype, neither under this program's
+ * control), do the real work in a freshly created process with an
+ * explicit, generous stack -- the standard AmigaOS answer to "this
+ * program needs more stack than it can assume it was given". */
+#define NI_WORKER_STACKSIZE 65536
+
+static STRPTR g_workerArgs;
+static struct Task *g_parentTask;
+static ULONG g_workerDoneSig;
+
+/* Real Installer's most common real-world invocation isn't `Installer
+ * <script>` from a Shell -- it's double-clicking a script's OWN icon
+ * whose Default Tool is set to "C:Installer". For that launch shape,
+ * Workbench passes the double-clicked icon via WBStartupMsg's argument
+ * list, NOT as a normal CLI argument string (GetArgStr() is empty/
+ * meaningless here) -- sm_ArgList[0] describes the tool itself
+ * (C:Installer's own location), sm_ArgList[1] is the actual project
+ * icon that was double-clicked alongside it (the script to run).
+ *
+ * A Workbench-launched process also has no console/Output() by default
+ * (Printf() to it silently goes nowhere), so this opens one explicitly --
+ * otherwise a real double-click "worked" internally but still looked
+ * exactly like doing nothing, which is what was actually reported. */
+static void RunFromWorkbench(struct WBStartup *wb)
+{
+	char path[NI_MAX_PATH];
+	BPTR con;
+	BOOL haveScript = FALSE;
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR savedWindowPtr = me->pr_WindowPtr;
+
+	/* Workbench sets a freshly double-clicked process's pr_WindowPtr to
+	 * -1 by convention, specifically to suppress unexpected AmigaDOS
+	 * "please insert volume X" requesters during an unattended launch --
+	 * but intuition.library's EasyRequestArgs() (askbool, prim_ask.c)
+	 * honors that same flag and silently auto-answers/fails instead of
+	 * ever showing its dialog. Found via a real script (DiskSalv4's
+	 * Install) whose first real statement is `(if (askbool ...) ...)`:
+	 * launched from a Shell it prompted fine, but double-clicked from
+	 * Workbench the whole script ran to completion in an instant with
+	 * no dialog ever appearing -- askbool silently returned FALSE, so
+	 * every actual copy step got skipped. A real installer needs
+	 * interactive dialogs to work when double-clicked too, so this
+	 * clears the suppression before running the script (restored after,
+	 * though this process exits right after anyway). */
+	me->pr_WindowPtr = NULL;
+
+	/* /CLOSE gives the window a real close gadget -- there was no way to
+	 * dismiss it otherwise, only the "press RETURN" prompt at the very
+	 * end. Clicking it makes the next Read() on this filehandle fail,
+	 * which is checked below and (for the final wait) in prim_ask.c's
+	 * ReadConsoleLine for the mid-script ask* case. */
+	con = Open((STRPTR)"CON:20/20/640/200/NewInstall/CLOSE", MODE_NEWFILE);
+	if (con) {
+		SelectOutput(con);
+		SelectInput(con);
+	}
+
+	PrintBuildStamp();
+
+	if (wb->sm_NumArgs >= 2 &&
+	    NameFromLock(wb->sm_ArgList[1].wa_Lock, path, sizeof(path)) &&
+	    AddPart((STRPTR)path, (STRPTR)wb->sm_ArgList[1].wa_Name, sizeof(path)))
+		haveScript = TRUE;
+
+	if (haveScript) {
+		STRPTR appName = NULL, language = NULL, userLevel = NULL;
+		struct Library *IconBase = OpenLibrary((STRPTR)"icon.library", 37);
+
+		/* Real Installer's "Standard Invocation": normally the
+		 * double-clicked Project icon has the SAME NAME as the script
+		 * to run, so `path` above is already correct as-is. But a
+		 * script can also be launched via a SEPARATE per-language
+		 * icon (e.g. an "english" icon whose Default Tool is Installer)
+		 * carrying a SCRIPT= tooltype naming the real script file --
+		 * found live via a real ToolManager archive shipping exactly
+		 * that (icon "english", tooltypes APPNAME=ToolManager 3.1 /
+		 * LANGUAGE=english / SCRIPT=Install_ToolManager / ...). Without
+		 * this, `path` (="english") gets handed to RunScript() as if
+		 * IT were the script, which fails outright ("Cannot find
+		 * script") since "english" is only ever the icon's own name,
+		 * not a real file on disk in this archive. APPNAME/LANGUAGE/
+		 * DEFUSER-or-MINUSER tooltypes are read the same way, to seed
+		 * @app-name/@language/@user-level per the guide's "Standard
+		 * Invocation" node -- see runscript.c. */
+		if (IconBase) {
+			struct DiskObject *diskObj = GetDiskObject((STRPTR)path);
+			if (diskObj) {
+				STRPTR script = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"SCRIPT");
+				STRPTR defUser = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"DEFUSER");
+				STRPTR minUser = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"MINUSER");
+
+				appName = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"APPNAME");
+				language = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"LANGUAGE");
+				userLevel = defUser ? defUser : minUser;
+
+				if (script) {
+					/* wa_Lock is ALREADY a lock on the directory
+					 * containing the double-clicked icon (that's
+					 * exactly what the haveScript check above resolves
+					 * `path` against, with no ParentDir() involved) --
+					 * calling ParentDir() on it here (previous version
+					 * of this fix) walked one directory level too high,
+					 * resolving SCRIPT= against the icon's PARENT
+					 * directory instead of its own (confirmed live:
+					 * produced ".../ToolManager/Install_ToolManager"
+					 * instead of ".../ToolManager/Install/
+					 * Install_ToolManager"). */
+					char dir[NI_MAX_PATH];
+					if (NameFromLock(wb->sm_ArgList[1].wa_Lock, dir, sizeof(dir)) &&
+					    AddPart((STRPTR)dir, script, sizeof(dir))) {
+						ULONG i;
+						for (i = 0; dir[i] && i < sizeof(path) - 1; i++)
+							path[i] = dir[i];
+						path[i] = '\0';
+					}
+				}
+				/* appName/language/userLevel above point into
+				 * diskObj's own tooltype strings -- must copy them
+				 * out before FreeDiskObject() invalidates that
+				 * memory, since RunScript() below reads them after. */
+				{
+					static char appNameBuf[128], languageBuf[64], userLevelBuf[16];
+					STRPTR p; ULONG i;
+					if (appName) { for (p = appName, i = 0; *p && i < sizeof(appNameBuf) - 1; i++) appNameBuf[i] = *p++; appNameBuf[i] = '\0'; appName = (STRPTR)appNameBuf; }
+					if (language) { for (p = language, i = 0; *p && i < sizeof(languageBuf) - 1; i++) languageBuf[i] = *p++; languageBuf[i] = '\0'; language = (STRPTR)languageBuf; }
+					if (userLevel) { for (p = userLevel, i = 0; *p && i < sizeof(userLevelBuf) - 1; i++) userLevelBuf[i] = *p++; userLevelBuf[i] = '\0'; userLevel = (STRPTR)userLevelBuf; }
+				}
+				FreeDiskObject(diskObj);
+			}
+			CloseLibrary(IconBase);
+		}
+
+		RunScript((STRPTR)path, appName, language, userLevel);
+	} else {
+		printVersion();
+	}
+
+	if (con) {
+		Printf("\nPress RETURN to close this window.\n");
+		{
+			char buf[8];
+			Read(con, buf, sizeof(buf));
+		}
+		Close(con);
+	}
+
+	me->pr_WindowPtr = savedWindowPtr;
+}
+
+static void RunWork(STRPTR args)
+{
+	if (WBStartupMsg) {
+		RunFromWorkbench(WBStartupMsg);
+	} else {
+		dispatch(args);
+	}
+}
+
+static void WorkerEntry(void)
+{
+	RunWork(g_workerArgs);
+	Signal(g_parentTask, g_workerDoneSig);
+}
+
+int main(void)
+{
+	STRPTR args;
+	LONG sigBit;
+	struct Process *worker;
+
+	SysBase = *(struct ExecBase **)4UL;
+
+	DOSBase = (struct DosLibrary *)OpenLibrary((STRPTR)"dos.library", 37);
+	if (!DOSBase)
+		return RETURN_FAIL;
+
+	/* Bartman's F5 debug launch boots a minimal disk that skips the real
+	 * Startup-Sequence, so SetPatch never runs there otherwise -- see
+	 * BartTemp's src/main.c for the same unconditional call. No-op if
+	 * already applied by a real boot (make test-boot). */
+	{
+		struct TagItem setPatchTags[] = { { TAG_DONE, 0 } };
+		SystemTagList("SetPatch QUIET", setPatchTags);
+	}
+
+	/* GetArgStr() reflects THIS (real CLI) process's own argument
+	 * string -- must be captured here, not from inside the worker
+	 * process, which has no CLI structure of its own (NP_Cli defaults
+	 * FALSE) and so no argument string to read. */
+	args = WBStartupMsg ? (STRPTR)"" : GetArgStr();
+
+	g_parentTask = FindTask(NULL);
+	sigBit = AllocSignal(-1);
+	g_workerDoneSig = (sigBit >= 0) ? (1UL << sigBit) : SIGBREAKF_CTRL_C;
+	g_workerArgs = args;
+
+	{
+		struct TagItem tags[] = {
+			{ NP_Entry,       (ULONG)WorkerEntry },
+			{ NP_StackSize,   NI_WORKER_STACKSIZE },
+			{ NP_Name,        (ULONG)(STRPTR)"NewInstall" },
+			{ NP_Input,       (ULONG)Input() },
+			{ NP_Output,      (ULONG)Output() },
+			{ NP_CloseInput,  FALSE },
+			{ NP_CloseOutput, FALSE },
+			{ TAG_DONE, 0 }
+		};
+		worker = CreateNewProcTagList(tags);
+	}
+
+	if (worker) {
+		Wait(g_workerDoneSig);
+	} else {
+		/* Couldn't create the worker process (out of memory) -- fall
+		 * back to running inline on our own stack rather than doing
+		 * nothing; Phase 4 primitives may fail on a tight stack, but
+		 * everything else still works. */
+		RunWork(args);
+	}
+
+	if (sigBit >= 0)
+		FreeSignal(sigBit);
+
+	CloseLibrary((struct Library *)DOSBase);
+	return RETURN_OK;
+}

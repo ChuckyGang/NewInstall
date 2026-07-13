@@ -1,0 +1,207 @@
+/* S:User-Startup marker-block diffing -- see docs/MANIFEST-FORMAT.md
+ * and startup_diff.h.
+ */
+#include <exec/types.h>
+#include <exec/memory.h>
+#include <dos/dos.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+
+#include "startup_diff.h"
+#include "manifest_io.h"
+
+#define SD_LINE_MAX 256
+#define SD_MARKER_LINE_MAX 80
+
+static BOOL StrEq(STRPTR a, STRPTR b)
+{
+	while (*a && *a == *b) { a++; b++; }
+	return *a == *b;
+}
+
+static BOOL StartsWith(STRPTR s, STRPTR prefix)
+{
+	while (*prefix) {
+		if (*s++ != *prefix++)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static VOID BuildBeginLine(char *out, ULONG outSize, STRPTR marker)
+{
+	ULONG i = 0;
+	STRPTR p;
+	for (p = (STRPTR)";BEGIN "; *p && i < outSize - 1;) out[i++] = *p++;
+	for (p = marker; *p && i < outSize - 1;) out[i++] = *p++;
+	out[i] = '\0';
+}
+
+static VOID BuildEndLine(char *out, ULONG outSize, STRPTR marker)
+{
+	ULONG i = 0;
+	STRPTR p;
+	for (p = (STRPTR)";END "; *p && i < outSize - 1;) out[i++] = *p++;
+	for (p = marker; *p && i < outSize - 1;) out[i++] = *p++;
+	out[i] = '\0';
+}
+
+static VOID BuildSidecarPath(char *out, ULONG outSize, STRPTR pkgName)
+{
+	ULONG i = 0;
+	STRPTR p;
+	for (p = (STRPTR)NI_STARTUP_DIR; *p && i < outSize - 1;) out[i++] = *p++;
+	if (i < outSize - 1) out[i++] = '/';
+	for (p = pkgName; *p && i < outSize - 1;) out[i++] = *p++;
+	for (p = (STRPTR)".startupdiff"; *p && i < outSize - 1;) out[i++] = *p++;
+	out[i] = '\0';
+}
+
+/* Rewrites S:User-Startup via a temp file + Delete()+Rename() (same
+ * AmigaDOS Rename()-doesn't-overwrite workaround as manifest_io.c/
+ * index_io.c). If newBlockLines is non-NULL, a block matching
+ * beginLine/endLine gets its content replaced with it (or the block is
+ * appended at EOF if not found); if newBlockLines is NULL, a matching
+ * block is removed outright and NOT replaced (used by SD_RevertDiff).
+ * Returns FALSE if newBlockLines was NULL and no matching block was
+ * found (nothing to revert). */
+static BOOL RewriteStartupSequence(STRPTR beginLine, STRPTR endLine, STRPTR newBlockLines)
+{
+	BPTR inFh, outFh;
+	char line[SD_LINE_MAX];
+	BOOL inBlock = FALSE, foundBlock = FALSE;
+
+	inFh = Open((STRPTR)NI_STARTUP_TARGET, MODE_OLDFILE);
+	outFh = Open((STRPTR)(NI_STARTUP_TARGET ".new"), MODE_NEWFILE);
+	if (!outFh) {
+		if (inFh) Close(inFh);
+		return FALSE;
+	}
+
+	if (inFh) {
+		while (MI_ReadLine(inFh, line, sizeof(line))) {
+			if (!inBlock && StrEq(line, beginLine)) {
+				inBlock = TRUE;
+				foundBlock = TRUE;
+				if (newBlockLines) {
+					FPuts(outFh, beginLine); FPuts(outFh, (STRPTR)"\n");
+					FPuts(outFh, newBlockLines);
+					FPuts(outFh, endLine); FPuts(outFh, (STRPTR)"\n");
+				}
+				continue;
+			}
+			if (inBlock) {
+				if (StrEq(line, endLine))
+					inBlock = FALSE;
+				continue; /* skip all old lines within the block, markers included */
+			}
+			FPuts(outFh, line);
+			FPuts(outFh, (STRPTR)"\n");
+		}
+		Close(inFh);
+	}
+
+	if (newBlockLines && !foundBlock) {
+		FPuts(outFh, beginLine); FPuts(outFh, (STRPTR)"\n");
+		FPuts(outFh, newBlockLines);
+		FPuts(outFh, endLine); FPuts(outFh, (STRPTR)"\n");
+	}
+
+	Close(outFh);
+
+	if (!newBlockLines && !foundBlock) {
+		DeleteFile((STRPTR)(NI_STARTUP_TARGET ".new"));
+		return FALSE;
+	}
+
+	DeleteFile((STRPTR)NI_STARTUP_TARGET);
+	return Rename((STRPTR)(NI_STARTUP_TARGET ".new"), (STRPTR)NI_STARTUP_TARGET) != 0;
+}
+
+BOOL SD_ApplyBlock(STRPTR marker, STRPTR commandText)
+{
+	char beginLine[SD_MARKER_LINE_MAX], endLine[SD_MARKER_LINE_MAX];
+
+	BuildBeginLine(beginLine, sizeof(beginLine), marker);
+	BuildEndLine(endLine, sizeof(endLine), marker);
+
+	return RewriteStartupSequence(beginLine, endLine, commandText);
+}
+
+LONG SD_RecordDiff(STRPTR pkgName, STRPTR marker, STRPTR commandText)
+{
+	char sidecarPath[NI_MAX_PATH];
+	char line[SD_LINE_MAX];
+	char num[12];
+	BPTR fh;
+	ULONG nextId = 1;
+
+	if (!MI_EnsureRoot())
+		return 0;
+
+	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+
+	fh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
+	if (fh) {
+		while (MI_ReadLine(fh, line, sizeof(line))) {
+			if (StartsWith(line, (STRPTR)"DIFFID="))
+				nextId++;
+		}
+		Close(fh);
+	}
+
+	fh = Open((STRPTR)sidecarPath, MODE_READWRITE);
+	if (!fh)
+		return 0;
+	Seek(fh, 0, OFFSET_END);
+
+	MI_FormatDec(nextId, num);
+	FPuts(fh, (STRPTR)"DIFFID="); FPuts(fh, num); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"MARKER="); FPuts(fh, marker); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"FILE="); FPuts(fh, (STRPTR)NI_STARTUP_TARGET); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"BLOCK\n");
+	FPuts(fh, commandText);
+	FPuts(fh, (STRPTR)"ENDBLOCK\n");
+	Flush(fh);
+	Close(fh);
+
+	return (LONG)nextId;
+}
+
+BOOL SD_RevertDiff(STRPTR pkgName, ULONG diffId)
+{
+	char sidecarPath[NI_MAX_PATH];
+	char line[SD_LINE_MAX];
+	char marker[SD_MARKER_LINE_MAX];
+	char beginLine[SD_MARKER_LINE_MAX], endLine[SD_MARKER_LINE_MAX];
+	BPTR fh;
+	BOOL matching = FALSE;
+
+	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+
+	fh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
+	if (!fh)
+		return FALSE;
+
+	marker[0] = '\0';
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		char tok[16];
+		if (MI_GetToken(line, (STRPTR)"DIFFID", tok, sizeof(tok))) {
+			ULONG val = 0;
+			STRPTR q = tok;
+			while (*q >= '0' && *q <= '9')
+				val = val * 10 + (ULONG)(*q++ - '0');
+			matching = (val == diffId);
+		} else if (matching && MI_GetToken(line, (STRPTR)"MARKER", marker, sizeof(marker))) {
+			break;
+		}
+	}
+	Close(fh);
+
+	if (!marker[0])
+		return FALSE;
+
+	BuildBeginLine(beginLine, sizeof(beginLine), marker);
+	BuildEndLine(endLine, sizeof(endLine), marker);
+	return RewriteStartupSequence(beginLine, endLine, NULL);
+}

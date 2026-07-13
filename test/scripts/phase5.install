@@ -1,0 +1,9 @@
+; phase5.install -- exercises Phase 5's checksum-gated uninstall (FORCE).
+(set #dir "SYS:Phase5Test")
+(makedir $dir)
+(textfile
+	(dest "SYS:Phase5Test/tracked.txt")
+	(data "original content")
+)
+(message "install done")
+(complete)

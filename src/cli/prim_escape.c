@@ -1,0 +1,116 @@
+/* execute/run/rexx -- see eval.c's PrimTable.
+ *
+ * These hand off to arbitrary AmigaDOS commands or ARexx programs, which
+ * can do anything outside the primitive set this interpreter tracks --
+ * that's the whole reason NI_MarkIncompleteTracking exists (see
+ * src/lib/niapi.h and docs/MANIFEST-FORMAT.md). Called BEFORE shelling
+ * out, on every call unconditionally, not just on failure: even a
+ * "successful" execute/run/rexx may have touched files this interpreter
+ * has no way to see.
+ *
+ * Phase 3 simplification: `run` (real Installer backgrounds it) executes
+ * synchronously here too, same as `execute` -- this interpreter has no
+ * visibility into what either one does regardless, so the only
+ * difference is script timing, not tracking accuracy.
+ */
+#include <exec/types.h>
+#include <dos/dos.h>
+#include <dos/dostags.h>
+#include <proto/dos.h>
+
+#include "eval.h"
+#include "../lib/niapi.h"
+
+/* Per the real, public Installer.guide's "s_run"/"s_execute" nodes:
+ * both "return... the primary result of the program/script directly"
+ * -- i.e. the child's actual numeric return code, which real scripts
+ * depend on directly (ClassAct2Demo's own `(if (<> (run "...
+ * CheckAssign...") 0) ...)`). The previous Execute()-based
+ * implementation always returned "" regardless of what the child
+ * actually returned, silently breaking that idiom (CheckAssign's result
+ * was never actually checked -- the "add to LIBS:" branch could never
+ * fire no matter what).
+ *
+ * Switched to SystemTagList(), which (unlike Execute(), a launch-
+ * succeeded/failed BOOL) hands back the child's real exit code as its
+ * own return value. Explicit SYS_Input on a freshly opened NIL: --
+ * deliberately NOT this process's own Input() -- is what actually
+ * fixes the hang this was found for: a shared/default input stream
+ * risks the child either blocking on a read nobody will ever answer,
+ * or (per this file's own earlier investigation, now superseded) the
+ * OS trying to open a fresh interactive console when none is available
+ * in a non-interactive launch context. NIL: always returns immediate
+ * EOF on read, so a child that tries to read stdin gets an instant
+ * empty result instead of blocking either way. SYS_Output stays this
+ * process's own Output() so the child's messages still show up in the
+ * same window/log the rest of the script writes to.
+ *
+ * nilIn is deliberately never Close()'d here: whether SystemTagList
+ * takes ownership of a caller-supplied SYS_Input handle and closes it
+ * itself isn't clearly documented for the synchronous (non-SYS_Asynch)
+ * case -- risking a double-Close() (UB, can corrupt the DOS filehandle
+ * table) is worse than leaking one NIL: handle per run/execute/rexx
+ * call for the rest of this process's life. */
+static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd)
+{
+	BPTR nilIn;
+	LONG rc;
+	struct TagItem tags[3];
+
+	NI_MarkIncompleteTracking(ctx->session, cmd);
+
+	nilIn = Open((STRPTR)"NIL:", MODE_OLDFILE);
+
+	tags[0].ti_Tag = SYS_Input;  tags[0].ti_Data = (ULONG)nilIn;
+	tags[1].ti_Tag = SYS_Output; tags[1].ti_Data = (ULONG)Output();
+	tags[2].ti_Tag = TAG_DONE;   tags[2].ti_Data = 0;
+
+	rc = SystemTagList(cmd, tags);
+
+	ctx->lastFailed = (rc != 0);
+	return FormatNumber(ctx->arena, rc);
+}
+
+STRPTR PrimExecute(struct EvalCtx *ctx, struct SExpr *call)
+{
+	if (call->nchild < 2) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]));
+}
+
+STRPTR PrimRun(struct EvalCtx *ctx, struct SExpr *call)
+{
+	if (call->nchild < 2) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]));
+}
+
+STRPTR PrimRexx(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR script;
+	char cmd[300];
+	ULONG pos = 0;
+	STRPTR p;
+
+	if (call->nchild < 2) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	script = Eval(ctx, call->u.children[1]);
+
+	/* Shells out via the standard "rx" ARexx wrapper command (present on
+	 * any system with rexxsyslib.library + the rx CLI tool installed,
+	 * which real Installer's rexx primitive also depends on) rather than
+	 * building an ARexx message + port send by hand. */
+	for (p = (STRPTR)"rx "; *p;)
+		cmd[pos++] = *p++;
+	for (p = script; *p && pos < sizeof(cmd) - 1;)
+		cmd[pos++] = *p++;
+	cmd[pos] = '\0';
+
+	return RunCommandLine(ctx, (STRPTR)cmd);
+}

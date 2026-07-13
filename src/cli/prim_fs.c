@@ -1,0 +1,956 @@
+/* makedir/copyfiles/copylib/rename/delete/textfile -- see eval.c's
+ * PrimTable.
+ *
+ * This is the actual hook-in point the whole project exists for: each
+ * mutating primitive performs its real AmigaDOS operation, THEN calls
+ * the matching NI_Record* on ctx->session in the same function, so the
+ * manifest always reflects exactly what really happened on disk.
+ *
+ * Known simplifications (revisit in later phases as real Aminet scripts
+ * demand it):
+ *   - rename/textfile's destination must still be an exact file path,
+ *     not a directory. copyfiles/copylib now DO implement the real
+ *     directory-dest behavior (see ResolveDestPath below) -- found
+ *     necessary via a real script's `(copylib (source "libs/x.library")
+ *     (dest "libs:"))`, which previously tried (and failed) to create a
+ *     file literally named "libs:".
+ *   - copylib now DOES implement real Installer's version-aware skip
+ *     (only overwrites if the source's version is higher than the
+ *     already-installed destination's) -- see GetFileVersionFromDisk.
+ *   - delete doesn't try to retroactively remove a matching ENTRY this
+ *     same session already recorded earlier -- it's meant for clearing
+ *     out old/conflicting files this package didn't install, which have
+ *     nothing to "own" for uninstall purposes, so nothing is recorded.
+ *   - No in-string $var interpolation (see lexer.c's top comment).
+ */
+#include <exec/types.h>
+#include <exec/memory.h>
+#include <dos/dos.h>
+#include <dos/dosextens.h>
+#include <workbench/workbench.h>
+#include <intuition/intuition.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
+#include <proto/icon.h>
+#include <proto/intuition.h>
+
+#include "eval.h"
+#include "hunkscan.h"
+#include "../lib/niapi.h"
+
+#define COPY_BUF_SIZE 4096
+
+static BOOL StrEqCI(STRPTR a, STRPTR b)
+{
+	for (;;) {
+		char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+		char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+		if (ca != cb)
+			return FALSE;
+		if (!*a)
+			return TRUE;
+		a++; b++;
+	}
+}
+
+/* Flags the real-world confusion the user reported: a script's copyfiles/
+ * copylib call whose `dest` is EXACTLY the raw directory the user just
+ * picked via askdir/askfile (not a tackon'd-on subfolder of it) means
+ * this software's files land loose in that directory, with no dedicated
+ * subdirectory of their own -- something Aminet-era installers famously
+ * never make clear one way or the other. Found via a real script
+ * (DiskSalv4's own Install) that does exactly this with zero indication
+ * either way. Runtime-detected (compare against the last askdir/askfile
+ * result) rather than statically scanned, since real scripts build dest
+ * paths dynamically (tackon, variables) in ways static text scanning
+ * can't reliably follow. */
+/* Was console-Printf only -- easy to miss/scroll past in a running
+ * transcript, per the user's own explicit complaint: this is genuinely
+ * important, easy-to-misread information ("In which disk or drawer
+ * should DiskSalv 4 be installed?" reads like it'll make its own
+ * subdirectory there, but DiskSalv4 places files directly into
+ * whatever you pick) that deserves an actual popup, not just a line of
+ * text. Kept the Printf too (transcript record), added a one-button
+ * informational popup -- no Proceed/Skip/Abort choice here, since
+ * there's no decision to make, just something the user should notice. */
+static VOID MaybeNoteNoSubfolder(struct EvalCtx *ctx, STRPTR destDir)
+{
+	struct Library *IntuitionBase;
+
+	if (!ctx->lastAskDirResult || !StrEqCI(ctx->lastAskDirResult, destDir))
+		return;
+
+	Printf("Note: this places files directly into %s -- no new subdirectory created.\n", (ULONG)destDir);
+
+	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
+	if (IntuitionBase) {
+		struct EasyStruct es;
+		char promptBuf[300];
+		char wrapped[1024];
+		ULONG pos = 0;
+		STRPTR p;
+
+		for (p = (STRPTR)"Note: this places files directly into "; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+		for (p = destDir; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+		for (p = (STRPTR)" -- no new subdirectory will be created."; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+		promptBuf[pos] = '\0';
+
+		WordWrap((STRPTR)promptBuf, wrapped, sizeof(wrapped));
+
+		es.es_StructSize = sizeof(struct EasyStruct);
+		es.es_Flags = 0;
+		es.es_Title = (STRPTR)"NewInstall";
+		es.es_TextFormat = (STRPTR)wrapped;
+		es.es_GadgetFormat = (STRPTR)"Continue";
+		EasyRequestArgs(NULL, &es, NULL, NULL);
+		CloseLibrary(IntuitionBase);
+	}
+}
+
+static BOOL StartsWithCI(STRPTR s, STRPTR prefix)
+{
+	while (*prefix) {
+		char a = (*s >= 'a' && *s <= 'z') ? (char)(*s - 32) : *s;
+		char b = (*prefix >= 'a' && *prefix <= 'z') ? (char)(*prefix - 32) : *prefix;
+		if (!*s || a != b)
+			return FALSE;
+		s++; prefix++;
+	}
+	return TRUE;
+}
+
+/* A bare "NAME:" (volume or assign root, nothing after the colon) always
+ * pre-exists on any real system -- LIBS:, C:, S:, SYS:, DEVS:, etc. --
+ * and is never something a package "creates". Found via a real copylib
+ * to (dest "LIBS:"): ResolveDestPath's NI_RecordDir now fires
+ * unconditionally (see its own comment for why), which made every
+ * package that ever copies a file straight into LIBS: appear to "own"
+ * LIBS: itself; uninstall then tried DeleteFile("LIBS:"), which always
+ * fails (non-empty, and it's a root anyway) and inflated the report's
+ * Errors count for something that was never a real problem. */
+static BOOL IsBareAssignRoot(STRPTR path)
+{
+	STRPTR p = path;
+	if (!*p)
+		return FALSE;
+	while (*p)
+		p++;
+	return *(p - 1) == ':';
+}
+
+/* Files landing in one of these commonly-shared locations need
+ * reference counting (NIF_SHARED); everything else is presumed private
+ * to the package that installed it (NIF_PRIVATE) -- see
+ * docs/MANIFEST-FORMAT.md. */
+static BOOL IsSharedLocation(STRPTR path)
+{
+	static STRPTR prefixes[] = { (STRPTR)"LIBS:", (STRPTR)"DEVS:", (STRPTR)"FONTS:", (STRPTR)"L:", (STRPTR)"CLASSES:", NULL };
+	ULONG i;
+	for (i = 0; prefixes[i]; i++) {
+		if (StartsWithCI(path, prefixes[i]))
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Same mechanism as PrimExists's `(noreq)` fix and main.c's
+ * RunFromWorkbench (see their own comments): AmigaDOS's "please insert
+ * volume X" requester for an unrecognized/unmounted destination name is
+ * gated by the calling process's pr_WindowPtr, so setting it to -1
+ * around a Lock()/CreateDir()/Open() call suppresses it (the call just
+ * fails cleanly instead). Unlike `exists`, copyfiles/copylib have no
+ * `(noreq)` flag to opt into this at all -- found live via a real
+ * ToolManager install trying to copy optional MUI custom classes to
+ * "MUI:Libs/mui" on a system with no MUI installed (MUI: not assigned):
+ * CreateDir("MUI:Libs/mui") popped "Please insert volume System3.1 in
+ * any drive". A destination-resolution step for an OPTIONAL,
+ * script-declined-if-missing copy should never surprise-prompt for
+ * physical media -- only things the script explicitly asks the user
+ * about (askbool/askstring/etc) should ever show UI. */
+static VOID SuppressVolumeRequests(APTR *saved)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	*saved = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1L;
+}
+
+static VOID RestoreVolumeRequests(APTR saved)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	me->pr_WindowPtr = saved;
+}
+
+static BPTR CreateDirNoReq(STRPTR path)
+{
+	APTR saved;
+	BPTR lock;
+	SuppressVolumeRequests(&saved);
+	lock = CreateDir(path);
+	RestoreVolumeRequests(saved);
+	return lock;
+}
+
+/* errOut: the real AmigaDOS error code (IoErr()) from whichever step
+ * failed -- read IMMEDIATELY after the failing call, before any other
+ * DOS operation can reset it. Added because "copyfiles failed: A -> B"
+ * alone gave no way to tell WHY (protected file? disk full? object in
+ * use?) -- found needed via a real AmiSSL re-install run reporting
+ * "lots of copy failed" with no further clue, on a destination already
+ * populated by an earlier run of the same script. */
+static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksumOut, LONG *errOut)
+{
+	BPTR in, out;
+	UBYTE *buf;
+	LONG n;
+	ULONG total = 0, sum = 0;
+	BOOL ok = TRUE;
+	APTR savedWindowPtr;
+
+	*errOut = 0;
+	SuppressVolumeRequests(&savedWindowPtr);
+
+	in = Open(src, MODE_OLDFILE);
+	if (!in) {
+		*errOut = IoErr();
+		RestoreVolumeRequests(savedWindowPtr);
+		return FALSE;
+	}
+
+	out = Open(dst, MODE_NEWFILE);
+	if (!out) {
+		*errOut = IoErr();
+		Close(in);
+		RestoreVolumeRequests(savedWindowPtr);
+		return FALSE;
+	}
+
+	buf = AllocMem(COPY_BUF_SIZE, MEMF_ANY);
+	if (!buf) {
+		Close(in);
+		Close(out);
+		RestoreVolumeRequests(savedWindowPtr);
+		return FALSE;
+	}
+
+	while ((n = Read(in, buf, COPY_BUF_SIZE)) > 0) {
+		LONG i;
+		if (Write(out, buf, n) != n) {
+			*errOut = IoErr();
+			ok = FALSE;
+			break;
+		}
+		total += (ULONG)n;
+		for (i = 0; i < n; i++)
+			sum = ((sum << 1) | (sum >> 31)) ^ buf[i]; /* simple rotating checksum, not a real CRC */
+	}
+	if (n < 0) {
+		*errOut = IoErr();
+		ok = FALSE;
+	}
+
+	FreeMem(buf, COPY_BUF_SIZE);
+	Close(in);
+	Close(out);
+	RestoreVolumeRequests(savedWindowPtr);
+
+	if (ok) {
+		*sizeOut = total;
+		*checksumOut = sum;
+	}
+	return ok;
+}
+
+/* `(infos)` on makedir means "also give this new directory an icon" --
+ * a plain directory with no matching .info file is invisible on
+ * Workbench (found the hard way: a real install put files exactly
+ * where asked, but the new drawer never showed up since nothing ever
+ * implemented this flag). Uses icon.library's GetDefDiskObject(WBDRAWER)
+ * to get a copy of the system's own default drawer icon template and
+ * writes it out via PutDiskObject() -- the standard way any AmigaOS
+ * program gives a newly created directory a normal-looking icon,
+ * without needing to hand-author or bundle an icon file.
+ *
+ * PutDiskObject(path, ...) actually writes "path.info" (a FILE, sibling
+ * to the directory itself, not something inside it) -- this now records
+ * that as its own FILE entry, which the earlier version didn't. Found
+ * via a real RTGMaster uninstall's last remaining error: several
+ * `(infos)`-created icons (DevDocs.info, Includes.info, RtgMaster.info,
+ * rtg.info, rtgc2p.info) were never tracked, so they were never removed
+ * -- and worse, an orphaned child .info left its OWN parent directory
+ * looking non-empty, blocking that directory's own DeleteFile() at
+ * uninstall time (Tools/RtgMaster failed to delete because DevDocs.info
+ * and Includes.info were still sitting in it). */
+static VOID MaybeCreateDrawerIcon(struct EvalCtx *ctx, STRPTR path)
+{
+	struct Library *IconBase = OpenLibrary((STRPTR)"icon.library", 37);
+	struct DiskObject *diskObj;
+	BOOL wrote = FALSE;
+
+	if (!IconBase)
+		return;
+
+	diskObj = GetDefDiskObject(WBDRAWER);
+	if (diskObj) {
+		wrote = PutDiskObject(path, diskObj) != 0;
+		FreeDiskObject(diskObj);
+	}
+	CloseLibrary(IconBase);
+
+	/* NI_RecordFile (a call into newinstall.library) crashed the guest
+	 * when made from inside the block above, while icon.library was
+	 * still open and diskObj still alive -- confirmed via a bisected
+	 * test (identical code minus this call ran clean; adding it back
+	 * here, after both are released, is the fix). Root mechanism not
+	 * fully pinned down (likely a register/base-pointer interaction
+	 * between the two libraries' calling conventions), but releasing
+	 * icon.library before making any other library call is correct
+	 * regardless. */
+	if (wrote) {
+		char *infoPath = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+		if (infoPath) {
+			ULONG pos = 0;
+			STRPTR p;
+			for (p = path; *p && pos < NI_MAX_PATH - 6; pos++)
+				infoPath[pos] = *p++;
+			for (p = (STRPTR)".info"; *p; pos++)
+				infoPath[pos] = *p++;
+			infoPath[pos] = '\0';
+			NI_RecordFile(ctx->session, (STRPTR)infoPath, NIF_PRIVATE, 0, 0);
+		}
+	}
+}
+
+STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR path;
+	BPTR lock;
+
+	if (call->nchild < 2)
+		return (STRPTR)"";
+	path = Eval(ctx, call->u.children[1]);
+
+	lock = CreateDirNoReq(path);
+	if (lock)
+		UnLock(lock);
+	/* CreateDir failing because the directory already exists is fine
+	 * (idempotent re-run of a script); anything else just means the
+	 * subsequent copyfiles into it will fail loudly on its own, which
+	 * is where a real failure signal belongs -- makedir itself never
+	 * marks lastFailed. */
+	ctx->lastFailed = FALSE;
+
+	/* Only for a genuinely NEW directory (see ResolveDestPath/
+	 * CopyAllFiles/CopyPatternMatch's own matching comment, same real
+	 * bug found via a real DiskSalv4 install landing in the actual
+	 * system "SYS:Tools" drawer) -- an already-existing directory may
+	 * have its own real icon; don't overwrite it with a fresh generic
+	 * one just because this script's own makedir call happened to
+	 * target an already-existing path (idempotent re-run, or a path
+	 * that was never this script's to begin with). */
+	if (lock && FindFlag(call, (STRPTR)"infos"))
+		MaybeCreateDrawerIcon(ctx, path);
+
+	if (!IsBareAssignRoot(path))
+		NI_RecordDir(ctx->session, path);
+	return path;
+}
+
+/* Real Installer's copyfiles/copylib always treat `dest` as a DIRECTORY
+ * (auto-created if missing), never a full file path -- confirmed
+ * against the real Installer.guide's own wording for both statements
+ * ("name of destination directory, which is created if it doesn't
+ * exist"). The actual destination FILENAME is `newname` if given, else
+ * the source's own filename (FilePart()). Found broken via a real
+ * script's `(copylib (source "libs/rtgmaster.library") (dest "libs:"))`
+ * -- CopyFileReal's Open(dst, MODE_NEWFILE) was trying to create a file
+ * literally named "libs:" (the LIBS: assign's own root), which always
+ * fails. Allocates the resolved path from ctx->arena (not the stack --
+ * the caller returns it as this primitive's own value). */
+static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, STRPTR newname, BOOL wantInfos)
+{
+	STRPTR leaf = newname ? newname : FilePart(src);
+	char *out = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	ULONG pos = 0;
+	STRPTR p;
+	BPTR lock;
+
+	if (!out)
+		return destDir;
+
+	lock = CreateDirNoReq(destDir); /* harmless no-op (fails, ignored) if it already exists */
+	if (lock) {
+		UnLock(lock);
+		/* Only for a genuinely NEW directory -- don't slap a fresh
+		 * default icon onto one that already existed and may already
+		 * have its own. */
+		if (wantInfos)
+			MaybeCreateDrawerIcon(ctx, destDir);
+	}
+	/* Recorded UNCONDITIONALLY, regardless of whether CreateDir() just
+	 * created this directory or it already existed -- matches
+	 * PrimMakedir's own established behavior (records even when the
+	 * directory already existed: "makedir itself never marks
+	 * lastFailed" on a pre-existing dir, and still calls NI_RecordDir
+	 * right after). Recording only on a FRESH CreateDir() (the first
+	 * version of this fix) still missed real cases: a real install's
+	 * destination directory had survived from an earlier, incompletely
+	 * uninstalled attempt (before the directory-recording fix existed
+	 * at all), so CreateDir() legitimately failed (already exists) and
+	 * the directory was STILL never recorded or removable. A directory
+	 * a package's files live in should always be tracked by that
+	 * package -- if some OTHER package still has files in it too,
+	 * DeleteFile() on it at uninstall time will just fail (non-empty),
+	 * already tolerated as a non-fatal "left behind" case, so this
+	 * doesn't risk removing a directory something else still needs.
+	 *
+	 * Exception: a bare "NAME:" root (see IsBareAssignRoot) is never
+	 * recorded regardless -- LIBS:/C:/S:/SYS: etc. always pre-exist and
+	 * are never this (or any) package's to remove. */
+	if (!IsBareAssignRoot(destDir))
+		NI_RecordDir(ctx->session, destDir);
+
+	for (p = destDir; *p && pos < NI_MAX_PATH - 1; p++)
+		out[pos++] = *p;
+	if (pos > 0 && out[pos - 1] != ':' && out[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
+		out[pos++] = '/';
+	for (p = leaf; *p && pos < NI_MAX_PATH - 1; p++)
+		out[pos++] = *p;
+	out[pos] = '\0';
+	return (STRPTR)out;
+}
+
+/* Real Installer.guide: "`all' - all files/directories in the source
+ * directory should be copied" -- and, unless `(files)` is also given
+ * (not yet implemented -- no real script in this project's corpus has
+ * needed it), "the Installer will match and copy subdirectories" too,
+ * i.e. this is a recursive directory copy, not a single-file one. Found
+ * necessary via RTGMaster's own script, which uses this exact idiom
+ * five times (DevDocs/Includes/Demos/Goodies/rtgc2p) -- before this,
+ * `source` was always assumed to be a single file, so Open(src,
+ * MODE_OLDFILE) on what's actually a directory just failed silently,
+ * meaning none of those five ever got installed at all. `choices` and
+ * `pattern` (the documented alternatives to `all` for partial-selection
+ * copying) aren't implemented either, same reasoning. */
+static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOOL wantInfos)
+{
+	BPTR srcLock;
+	BPTR destLock;
+	struct FileInfoBlock *fib;
+
+	/* CreateDir() hands back a lock on the directory it just created --
+	 * ResolveDestPath already knew to UnLock() it; this new function
+	 * didn't, leaking one open lock per directory level for the rest of
+	 * the process's life (harmless no-op, ignored, if it already
+	 * existed -- CreateDir() then returns NULL, nothing to unlock). */
+	destLock = CreateDirNoReq(destDir);
+	if (destLock) {
+		UnLock(destLock);
+		/* Only for a genuinely NEW directory (see ResolveDestPath's own
+		 * comment) -- an ALREADY-EXISTING destination might well be a
+		 * real, pre-existing system directory (found via a real
+		 * DiskSalv4 install whose docs section defaulted straight into
+		 * "SYS:Tools", the actual Workbench Tools drawer) with its own
+		 * real icon; blindly overwriting that with a fresh generic
+		 * drawer icon on every install that lands files there would be
+		 * a genuinely unwanted side effect, not just a cosmetic one. */
+		if (wantInfos)
+			MaybeCreateDrawerIcon(ctx, destDir);
+	}
+	if (!IsBareAssignRoot(destDir))
+		NI_RecordDir(ctx->session, destDir);
+
+	srcLock = Lock(srcDir, ACCESS_READ);
+	if (!srcLock) {
+		Printf("copyfiles (all) failed: cannot open source directory %s\n", (ULONG)srcDir);
+		return;
+	}
+
+	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+	if (!fib) {
+		UnLock(srcLock);
+		return;
+	}
+
+	if (Examine(srcLock, fib)) {
+		while (ExNext(srcLock, fib)) {
+			char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
+			ULONG pos;
+			STRPTR p;
+
+			pos = 0;
+			for (p = srcDir; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
+			if (pos > 0 && srcPath[pos - 1] != ':' && srcPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
+				srcPath[pos++] = '/';
+			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
+			srcPath[pos] = '\0';
+
+			pos = 0;
+			for (p = destDir; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
+			if (pos > 0 && dstPath[pos - 1] != ':' && dstPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
+				dstPath[pos++] = '/';
+			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
+			dstPath[pos] = '\0';
+
+			if (fib->fib_DirEntryType > 0) {
+				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos);
+			} else {
+				ULONG size, checksum;
+				LONG err;
+				if (CopyFileReal((STRPTR)srcPath, (STRPTR)dstPath, &size, &checksum, &err))
+					NI_RecordFile(ctx->session, (STRPTR)dstPath,
+						IsSharedLocation((STRPTR)dstPath) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
+				else
+					/* Silent before this -- a real "(all)" copy that
+					 * failed partway through (e.g. destination full,
+					 * source file vanished) gave zero indication
+					 * anything was wrong, looking identical to success. */
+					Printf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+			}
+		}
+	}
+
+	FreeMem(fib, sizeof(struct FileInfoBlock));
+	UnLock(srcLock);
+}
+
+/* Copies srcPath's own accompanying "name.info" sidecar to
+ * dstPath+".info", if one exists -- best-effort, silently does nothing
+ * if there isn't one. Matches real Installer's own `(infos)` meaning
+ * for a single-file copy ("copy icons along with other files"), as
+ * distinct from MaybeCreateDrawerIcon's "manufacture a fresh DEFAULT
+ * icon", which only makes sense for a directory that doesn't already
+ * have one of its own. */
+static VOID MaybeCopySidecarIcon(struct EvalCtx *ctx, STRPTR srcPath, STRPTR dstPath)
+{
+	char srcInfo[NI_MAX_PATH], dstInfo[NI_MAX_PATH];
+	ULONG pos;
+	STRPTR p;
+	ULONG size, checksum;
+	BPTR probe;
+
+	pos = 0;
+	for (p = srcPath; *p && pos < NI_MAX_PATH - 6; pos++) srcInfo[pos] = *p++;
+	for (p = (STRPTR)".info"; *p; pos++) srcInfo[pos] = *p++;
+	srcInfo[pos] = '\0';
+
+	/* Genuinely no sidecar icon to copy is a normal, silent no-op (most
+	 * files don't have one) -- but if one DOES exist and the copy still
+	 * fails, that's worth saying out loud rather than repeating the
+	 * exact silent-failure pattern already fixed elsewhere in this file
+	 * (found via a real DiskSalv4 install where the program file itself
+	 * copied fine but its real, confirmed-present .info never showed up,
+	 * with zero indication anything had gone wrong). */
+	probe = Lock((STRPTR)srcInfo, ACCESS_READ);
+	if (!probe)
+		return;
+	UnLock(probe);
+
+	pos = 0;
+	for (p = dstPath; *p && pos < NI_MAX_PATH - 6; pos++) dstInfo[pos] = *p++;
+	for (p = (STRPTR)".info"; *p; pos++) dstInfo[pos] = *p++;
+	dstInfo[pos] = '\0';
+
+	{
+		LONG err;
+		if (CopyFileReal((STRPTR)srcInfo, (STRPTR)dstInfo, &size, &checksum, &err))
+			NI_RecordFile(ctx->session, (STRPTR)dstInfo,
+				IsSharedLocation((STRPTR)dstInfo) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
+		else
+			Printf("copyfiles failed to copy icon: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcInfo, (ULONG)(STRPTR)dstInfo, err);
+	}
+}
+
+/* Real Installer.guide: "`pattern' - indicates that files/directories
+ * from the source dir matching a pattern should be copied" (with
+ * `files` restricting matches to files only, not subdirectories) --
+ * `source` here is a DIRECTORY to search, not the file itself, matching
+ * `all`'s directory-source handling but filtered by a real AmigaDOS
+ * wildcard pattern (ParsePatternNoCase/MatchPatternNoCase -- the same
+ * engine Lock()-based tools use) instead of copying everything. Found
+ * necessary via a real script (DiskSalv4's own Install) using
+ * `(copyfiles (source inputdir) (dest outputdir) (pattern "DiskSalv")
+ * (files))` to pick its own program file out of its archive's top-level
+ * directory -- previously this fell into the single-file branch and
+ * tried (and failed) to open the whole source DIRECTORY as if it were
+ * one file. A matched subdirectory is copied whole (via CopyAllFiles),
+ * matching the guide's "by default...match and copy subdirectories". */
+static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, STRPTR pattern, BOOL filesOnly, BOOL wantInfos)
+{
+	BPTR srcLock, destLock;
+	struct FileInfoBlock *fib;
+	char patBuf[160];
+
+	if (ParsePatternNoCase(pattern, (UBYTE *)patBuf, sizeof(patBuf)) < 0)
+		return;
+
+	destLock = CreateDirNoReq(destDir);
+	if (destLock) {
+		UnLock(destLock);
+		/* Only for a genuinely NEW directory -- see CopyAllFiles's own
+		 * comment (same real bug found via the same DiskSalv4 test):
+		 * an already-existing destination might be a real system
+		 * directory with its own real icon, not something to overwrite
+		 * with a fresh generic one. */
+		if (wantInfos)
+			MaybeCreateDrawerIcon(ctx, destDir);
+	}
+	if (!IsBareAssignRoot(destDir))
+		NI_RecordDir(ctx->session, destDir);
+
+	srcLock = Lock(srcDir, ACCESS_READ);
+	if (!srcLock) {
+		Printf("copyfiles (pattern) failed: cannot open source directory %s\n", (ULONG)srcDir);
+		return;
+	}
+
+	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+	if (!fib) {
+		UnLock(srcLock);
+		return;
+	}
+
+	if (Examine(srcLock, fib)) {
+		while (ExNext(srcLock, fib)) {
+			BOOL isDir = fib->fib_DirEntryType > 0;
+			char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
+			ULONG pos;
+			STRPTR p;
+
+			if (filesOnly && isDir)
+				continue;
+			if (!MatchPatternNoCase((STRPTR)patBuf, fib->fib_FileName))
+				continue;
+
+			pos = 0;
+			for (p = srcDir; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
+			if (pos > 0 && srcPath[pos - 1] != ':' && srcPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
+				srcPath[pos++] = '/';
+			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
+			srcPath[pos] = '\0';
+
+			pos = 0;
+			for (p = destDir; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
+			if (pos > 0 && dstPath[pos - 1] != ':' && dstPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
+				dstPath[pos++] = '/';
+			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
+			dstPath[pos] = '\0';
+
+			if (isDir) {
+				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos);
+			} else {
+				ULONG size, checksum;
+				LONG err;
+				if (CopyFileReal((STRPTR)srcPath, (STRPTR)dstPath, &size, &checksum, &err)) {
+					/* MaybeCopySidecarIcon still runs BEFORE NI_RecordFile
+					 * here (harmless either order now, but no reason to
+					 * change working code): the actual root cause behind
+					 * the original "NI_RecordFile corrupts a stack buffer"
+					 * bug this reordering was found for has since been
+					 * fixed directly at the source -- see niapi_stubs.s's
+					 * header comment (the CLI-side LVO call stubs were
+					 * clobbering callee-saved a2/d2 without saving them). */
+					if (wantInfos)
+						MaybeCopySidecarIcon(ctx, (STRPTR)srcPath, (STRPTR)dstPath);
+					NI_RecordFile(ctx->session, (STRPTR)dstPath,
+						IsSharedLocation((STRPTR)dstPath) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
+				} else {
+					/* Silent before this -- a real script's pattern-match
+					 * copy that failed to actually place its file gave
+					 * zero indication anything was wrong (found via a
+					 * real DiskSalv4 run that reported no errors at all
+					 * yet never actually copied the program). */
+					Printf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+				}
+			}
+		}
+	}
+
+	FreeMem(fib, sizeof(struct FileInfoBlock));
+	UnLock(srcLock);
+}
+
+/* Per the real, public Installer.guide: `confirm' is documented on
+ * copyfiles/copylib (and many other primitives) as "if this option is
+ * present, user will be prompted to confirm the operation, otherwise
+ * the modification proceeds silently." Found live via a real
+ * ToolManager install: its `(copylib ... (confirm))' for
+ * toolmanager.library and `(copyfiles ... (confirm))' for the
+ * preferences editor both copied completely silently, letting
+ * NewInstall race several steps ahead (10% -> 50% complete) before the
+ * user could react at all, while real Installer showed a "Proceed with
+ * Copy / Skip This Part / Abort Install" dialog for each. Same "always
+ * show regardless of user-level" rationale as startup's/message's own
+ * confirm popups (see prim_startup.c/prim_control.c): this interpreter
+ * has no per-level auto-skip anywhere, so `confirm' always shows here
+ * too rather than trying to replicate level-gating done nowhere else.
+ * Returns TRUE to proceed with the copy, FALSE to skip it -- for an
+ * Abort, ctx->done/ctx->success are set directly (same convention as
+ * every other Abort gadget in this codebase), so the caller only needs
+ * to bail out on FALSE, not distinguish Abort from Skip itself. */
+static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR prompt;
+	struct Library *IntuitionBase;
+	struct EasyStruct es;
+	char wrapped[1024];
+	LONG gadget;
+
+	if (!FindFlag(call, (STRPTR)"confirm"))
+		return TRUE;
+	/* Confirmed live against real Installer 4.33: a `(confirm)`-gated
+	 * copy called from inside a `foreach` loop body (e.g. MUI's
+	 * P_COPYDIR -> one P_COPYFILE/copylib call per matched file) does
+	 * NOT prompt per iteration even in Expert mode, while the identical
+	 * confirm expression on a directly-called, non-looped copy (the
+	 * main engine/docs) DOES prompt -- see EvalCtx's foreachDepth
+	 * comment (eval.h). Without this, a class-library directory with
+	 * 40+ files produced 40+ near-identical "Copying X..." popups in a
+	 * row, which real Installer simply never does. */
+	if (ctx->foreachDepth > 0)
+		return TRUE;
+	prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
+	if (!prompt)
+		return TRUE;
+
+	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
+	if (!IntuitionBase)
+		return TRUE;
+
+	WordWrap(prompt, wrapped, sizeof(wrapped));
+
+	es.es_StructSize = sizeof(struct EasyStruct);
+	es.es_Flags = 0;
+	es.es_Title = (STRPTR)"NewInstall";
+	es.es_TextFormat = (STRPTR)wrapped;
+	es.es_GadgetFormat = (STRPTR)"Proceed|Skip This Part|Abort";
+
+	/* EasyRequestArgs numbers the LAST gadget 0 and every other gadget
+	 * left-to-right starting at 1 (confirmed empirically live -- see
+	 * askbool's own comment in this file) -- so 0 == Abort, 1 ==
+	 * Proceed, 2 == Skip This Part. */
+	gadget = EasyRequestArgs(NULL, &es, NULL, NULL);
+	CloseLibrary(IntuitionBase);
+
+	if (gadget == 0) {
+		ctx->done = TRUE;
+		ctx->success = FALSE;
+		return FALSE;
+	}
+	return gadget == 1;
+}
+
+STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR src = FindKeywordArg(ctx, call, (STRPTR)"source");
+	STRPTR destDir = FindKeywordArg(ctx, call, (STRPTR)"dest");
+	STRPTR newname = FindKeywordArg(ctx, call, (STRPTR)"newname");
+	STRPTR pattern = FindKeywordArg(ctx, call, (STRPTR)"pattern");
+	BOOL wantInfos = FindFlag(call, (STRPTR)"infos");
+	STRPTR dst;
+	ULONG size, checksum;
+
+	if (!src || !destDir) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	if (!VolumeExists(destDir)) {
+		Printf("copyfiles failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	if (!ConfirmCopyOp(ctx, call)) {
+		ctx->lastFailed = FALSE;
+		return destDir;
+	}
+	MaybeNoteNoSubfolder(ctx, destDir);
+
+	if (FindFlag(call, (STRPTR)"all")) {
+		CopyAllFiles(ctx, src, destDir, wantInfos);
+		ctx->lastFailed = FALSE;
+		return destDir;
+	}
+
+	if (pattern) {
+		CopyPatternMatch(ctx, src, destDir, pattern, FindFlag(call, (STRPTR)"files"), wantInfos);
+		ctx->lastFailed = FALSE;
+		return destDir;
+	}
+
+	dst = ResolveDestPath(ctx, destDir, src, newname, wantInfos);
+
+	{
+		LONG err;
+		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
+			Printf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
+			ctx->lastFailed = TRUE;
+			return (STRPTR)"";
+		}
+	}
+
+	/* `(infos)` on this single-file path previously only ever affected a
+	 * freshly-created DEST DIRECTORY's own icon (ResolveDestPath's
+	 * MaybeCreateDrawerIcon call) -- the source FILE's own sidecar
+	 * ".info" was never copied at all here, unlike the (all)/(pattern)
+	 * branches (CopyAllFiles/CopyPatternMatch), which already call
+	 * MaybeCopySidecarIcon correctly. Found live via a real ToolManager
+	 * install: `(copyfiles (source "/WBStartup/ToolManager") (dest
+	 * "SYS:WBStartup") (infos) ...)` copied the starter binary but never
+	 * its icon, which SYS:WBStartup's own auto-launch-at-boot scan
+	 * requires to even recognize it as a startup item -- a real,
+	 * user-visible breakage ("no icon"), not just cosmetic. */
+	if (wantInfos)
+		MaybeCopySidecarIcon(ctx, src, dst);
+
+	ctx->lastFailed = FALSE;
+	NI_RecordFile(ctx->session, dst, IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
+	return dst;
+}
+
+STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR src = FindKeywordArg(ctx, call, (STRPTR)"source");
+	STRPTR destDir = FindKeywordArg(ctx, call, (STRPTR)"dest");
+	STRPTR newname = FindKeywordArg(ctx, call, (STRPTR)"newname");
+	STRPTR dst;
+	ULONG size, checksum;
+
+	if (!src || !destDir) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	if (!VolumeExists(destDir)) {
+		Printf("copylib failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	if (!ConfirmCopyOp(ctx, call)) {
+		ctx->lastFailed = FALSE;
+		return destDir;
+	}
+	MaybeNoteNoSubfolder(ctx, destDir);
+	dst = ResolveDestPath(ctx, destDir, src, newname, FindFlag(call, (STRPTR)"infos"));
+
+	/* Real Installer.guide: "Copies one file using version checking;
+	 * i.e., it only overwrites an existing file if the new file has a
+	 * higher version/revision number." A skip here isn't a failure --
+	 * the existing file is untouched, so nothing is recorded for it
+	 * (this package didn't install it). */
+	{
+		LONG srcVer = GetFileVersionFromDisk(src);
+		LONG dstVer = GetFileVersionFromDisk(dst);
+		if (dstVer != 0 && dstVer >= srcVer) {
+			ctx->lastFailed = FALSE;
+			return dst;
+		}
+	}
+
+	{
+		LONG err;
+		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
+			Printf("copylib failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
+			ctx->lastFailed = TRUE;
+			return (STRPTR)"";
+		}
+	}
+
+	ctx->lastFailed = FALSE;
+	/* Always shared: a library is inherently a candidate for other
+	 * packages to depend on too, regardless of destination heuristics. */
+	NI_RecordFile(ctx->session, dst, NIF_SHARED, size, checksum);
+	return dst;
+}
+
+STRPTR PrimRename(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR oldPath = FindKeywordArg(ctx, call, (STRPTR)"oldname");
+	STRPTR newPath = FindKeywordArg(ctx, call, (STRPTR)"newname");
+
+	if (!oldPath || !newPath) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+
+	if (!Rename(oldPath, newPath)) {
+		Printf("rename failed: %s -> %s\n", (ULONG)oldPath, (ULONG)newPath);
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	ctx->lastFailed = FALSE;
+
+	/* Recorded as a fresh entry at the new path -- this interpreter
+	 * doesn't try to retroactively relabel a prior ENTRY at oldPath
+	 * (which may well belong to an earlier, already-committed package
+	 * anyway), see this file's top comment. */
+	NI_RecordFile(ctx->session, newPath, IsSharedLocation(newPath) ? NIF_SHARED : NIF_PRIVATE, 0, 0);
+	return newPath;
+}
+
+STRPTR PrimDelete(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR path;
+
+	if (call->nchild < 2) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	path = Eval(ctx, call->u.children[1]);
+
+	if (!DeleteFile(path)) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	ctx->lastFailed = FALSE;
+	return path;
+}
+
+/* Per the real, public Installer.guide's "s_textfile" node, the
+ * parameter that actually carries the content to write is `append'
+ * ("a string to be appended to the new text file") -- there is NO
+ * `data' parameter documented anywhere in the real spec at all. This
+ * previously looked for `data' exclusively, which no real script
+ * anywhere in this project's corpus ever passes -- both ClassAct2Demo's
+ * own `(textfile (dest "ENVARC:ClassAct/ClassAct") (append ""))` and
+ * ToolManager's own `(textfile (dest ...) (append @each-name) (safe))`
+ * use the real `append' keyword, so `data' was always NULL and this
+ * primitive silently failed (`ctx->lastFailed = TRUE', file never even
+ * created) on every real-world call, unnoticed until ToolManager's own
+ * language-choice ENV: variable roundtrip made the failure's effects
+ * visible several steps downstream (a copy step trying to open
+ * "/Help/ToolManager.guide" instead of "/Help/english/ToolManager.guide",
+ * DOS error 205). `append' is optional per the spec (an omitted one
+ * still creates an empty file, matching ClassAct2Demo's own `(append
+ * "")` producing an empty marker file) -- only `dest' is truly
+ * required. */
+STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR dst = FindKeywordArg(ctx, call, (STRPTR)"dest");
+	STRPTR data = FindKeywordArg(ctx, call, (STRPTR)"append");
+	BPTR fh;
+	ULONG size = 0, checksum = 0;
+	STRPTR p;
+
+	if (!dst) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	if (!data)
+		data = (STRPTR)"";
+
+	fh = Open(dst, MODE_NEWFILE);
+	if (!fh) {
+		Printf("textfile failed: %s\n", (ULONG)dst);
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"";
+	}
+	for (p = data; *p; p++)
+		size++;
+	Write(fh, data, size);
+	Close(fh);
+
+	for (p = data; *p; p++)
+		checksum = ((checksum << 1) | (checksum >> 31)) ^ (UBYTE)*p;
+
+	ctx->lastFailed = FALSE;
+	NI_RecordFile(ctx->session, dst, IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
+	return dst;
+}

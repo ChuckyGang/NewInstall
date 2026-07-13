@@ -1,0 +1,27 @@
+; hello.install -- Phase 2 interpreter smoke test.
+; Exercises set/if/makedir/copyfiles/copylib/message/complete, and the
+; whole parser -> eval -> primitive -> NI_Record* -> manifest chain end
+; to end. Copies S:Banner as stand-in file content (this repo doesn't
+; ship a real "HelloWorld" binary) -- run against the baseline WB3.1
+; snapshot, where S:Banner exists.
+(set #appname "HelloWorld")
+(message $appname)
+
+(makedir "SYS:HelloWorld")
+
+(copyfiles
+	(source "S:Banner")
+	(dest "SYS:HelloWorld/HelloWorld")
+)
+
+(copylib
+	(source "S:Banner")
+	(dest "LIBS:helloworld.library")
+)
+
+(if TRUE
+	(message "Install looks good.")
+	(message "This should never print.")
+)
+
+(complete)

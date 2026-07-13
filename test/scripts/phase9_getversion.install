@@ -1,0 +1,22 @@
+; phase9_getversion.install -- verifies the getversion fix: no-arg OS
+; version, packed-integer return (not a formatted string), and the
+; RTGMaster version-check pattern specifically.
+(set vernum (getversion))
+(message vernum)                ; expect a real packed number, e.g. 2621440-ish (40<<16)
+(set ev (/ vernum 65536))
+(message ev)                    ; expect 40 (or similar, definitely >= 37)
+(if (< ev 37)
+	(message "version-check-FAIL (thinks exec < 37)")
+	(message "version-check-ok (exec >= 37)")
+)
+
+; resident lookup of a definitely-loaded library
+(set dosver (getversion "dos.library" (resident)))
+(message dosver)
+(if (> dosver 0)
+	(message "resident-lookup-ok")
+	(message "resident-lookup-FAIL")
+)
+
+(message "all done")
+(complete 0)

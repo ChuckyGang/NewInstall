@@ -1,0 +1,8 @@
+{
+    "recommendations": [
+        "bartmanabyss.amiga-debug"
+    ],
+    "unwantedRecommendations": [
+        "prb28.amiga-assembly"
+    ]
+}

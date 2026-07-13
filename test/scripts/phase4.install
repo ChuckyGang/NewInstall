@@ -1,0 +1,40 @@
+; phase4.install -- exercises the Phase 4 primitives (tooltype,
+; startup) end to end: icon tooltype add/change/remove via
+; icon.library, and a marker-delimited block inserted into
+; S:startup-sequence, re-run twice to prove the insert is idempotent
+; (second run updates in place rather than duplicating the block).
+
+(set #dir "SYS:Phase4Test")
+(makedir $dir)
+
+(copyfiles
+	(source "SYS:Prefs.info")
+	(dest "SYS:Phase4Test/testicon.info")
+)
+
+(tooltype
+	(dest "SYS:Phase4Test/testicon")
+	(settooltype "PHASE4=first")
+	(settooltype "KEEPME=yes")
+)
+(message "tooltype #1 done")
+
+(tooltype
+	(dest "SYS:Phase4Test/testicon")
+	(settooltype "PHASE4=second")
+	(deltooltype "KEEPME")
+)
+(message "tooltype #2 done")
+
+(startup "Phase4Test"
+	(command "Assign PHASE4TEST: SYS:Phase4Test")
+)
+(message "startup #1 done")
+
+(startup "Phase4Test"
+	(command "Assign PHASE4TEST: SYS:Phase4Test\nEcho \"Phase4Test loaded\"")
+)
+(message "startup #2 (idempotent re-run) done")
+
+(working "wrapping up")
+(complete)

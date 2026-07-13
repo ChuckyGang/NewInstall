@@ -1,0 +1,58 @@
+; phase3.install -- exercises the Phase 3 primitives that don't need
+; interactive input (askfile/askdir/askstring/asknumber/askchoice/
+; askoptions/askbool/askdisk are implemented but deliberately left out
+; of this automated test -- they'd block waiting for a human).
+(set #dir "SYS:Phase3Test")
+(makedir $dir)
+
+(textfile
+	(dest "SYS:Phase3Test/notes.txt")
+	(data "hello from textfile")
+)
+
+(set #notespath (tackon $dir "notes.txt"))
+(message $notespath)
+(message (fileonly $notespath))
+(message (pathonly $notespath))
+(message (cat "a" "b" "c"))
+
+(if (exists $notespath)
+	(message "notes.txt exists, good")
+	(message "notes.txt MISSING, bad")
+)
+
+(message (getsize $notespath))
+(message (getsum $notespath))
+(message (getdiskspace "SYS:"))
+(message (getversion "C:Copy"))
+
+(makeassign "PHASE3TEST" $dir)
+(message (getassign "PHASE3TEST"))
+
+(set #keep "TRUE")
+(while $keep
+	(message "while body ran")
+	(set #keep "FALSE")
+)
+
+(set #flag "FALSE")
+(until $flag
+	(message "until body ran")
+	(set #flag "TRUE")
+)
+
+(foreach #f "SYS:Phase3Test/#?"
+	(message $f)
+)
+
+(onerror (message "onerror ran"))
+(trap (copyfiles (source "SYS:DoesNotExist") (dest "SYS:Phase3Test/nope")))
+(message "after trap")
+
+(rename (oldname "SYS:Phase3Test/notes.txt") (newname "SYS:Phase3Test/renamed.txt"))
+(delete "SYS:Phase3Test/renamed.txt")
+
+(execute "C:Date >NIL:")
+
+(working "wrapping up")
+(complete)

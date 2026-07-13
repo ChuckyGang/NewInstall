@@ -1,0 +1,570 @@
+/* Manifest file read/write -- see docs/MANIFEST-FORMAT.md for the exact
+ * on-disk shape this implements. No allocation happens here: writing
+ * works against a caller-supplied open BPTR, reading returns an open
+ * BPTR the caller drives with MI_ReadNextEntry -- session/iterator state
+ * (and the AllocMem behind it) belongs to api_register.c/api_query.c.
+ */
+#include <exec/types.h>
+#include <dos/dos.h>
+#include <dos/datetime.h>
+#include <proto/dos.h>
+
+#include "manifest_io.h"
+
+/* ---- small local string helpers (no strcmp/sprintf in this -nostdlib
+ * environment beyond what support/liblib_c_support.c provides) --------- */
+
+static BOOL StrEq(STRPTR a, STRPTR b)
+{
+	while (*a && *a == *b) { a++; b++; }
+	return *a == *b;
+}
+
+static BOOL StartsWith(STRPTR s, STRPTR prefix)
+{
+	while (*prefix) {
+		if (*s++ != *prefix++)
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static ULONG UlongToDec(ULONG val, char *out)
+{
+	char tmp[12];
+	ULONG i = 0, n = 0;
+	if (val == 0) {
+		out[0] = '0';
+		out[1] = '\0';
+		return 1;
+	}
+	while (val) {
+		tmp[i++] = (char)('0' + (val % 10));
+		val /= 10;
+	}
+	while (i)
+		out[n++] = tmp[--i];
+	out[n] = '\0';
+	return n;
+}
+
+static VOID UlongToHex8(ULONG val, char *out)
+{
+	static const char digits[] = "0123456789abcdef";
+	LONG i;
+	for (i = 7; i >= 0; i--) {
+		out[i] = digits[val & 0xF];
+		val >>= 4;
+	}
+	out[8] = '\0';
+}
+
+static ULONG DecToUlong(STRPTR s)
+{
+	ULONG v = 0;
+	while (*s >= '0' && *s <= '9')
+		v = v * 10 + (ULONG)(*s++ - '0');
+	return v;
+}
+
+static ULONG HexToUlong(STRPTR s)
+{
+	ULONG v = 0;
+	while (*s) {
+		char c = *s++;
+		ULONG d;
+		if (c >= '0' && c <= '9') d = (ULONG)(c - '0');
+		else if (c >= 'a' && c <= 'f') d = (ULONG)(c - 'a' + 10);
+		else if (c >= 'A' && c <= 'F') d = (ULONG)(c - 'A' + 10);
+		else break;
+		v = (v << 4) | d;
+	}
+	return v;
+}
+
+static VOID ComputeDateTime(ULONG *year, ULONG *month, ULONG *day, ULONG *hour, ULONG *min, ULONG *sec)
+{
+	struct DateStamp ds;
+	ULONG days, mins;
+	static const UWORD monthDays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+	DateStamp(&ds);
+	days = (ULONG)ds.ds_Days;
+	mins = (ULONG)ds.ds_Minute;
+	*sec = (ULONG)ds.ds_Tick / TICKS_PER_SECOND;
+	*hour = mins / 60;
+	*min = mins % 60;
+
+	*year = 1978;
+	for (;;) {
+		BOOL leap = (*year % 4 == 0 && (*year % 100 != 0 || *year % 400 == 0));
+		ULONG diy = leap ? 366u : 365u;
+		if (days < diy)
+			break;
+		days -= diy;
+		(*year)++;
+	}
+	*month = 0;
+	for (;;) {
+		BOOL leap = (*year % 4 == 0 && (*year % 100 != 0 || *year % 400 == 0));
+		ULONG dim = monthDays[*month];
+		if (*month == 1 && leap)
+			dim = 29;
+		if (days < dim)
+			break;
+		days -= dim;
+		(*month)++;
+	}
+	*day = days + 1;
+	*month = *month + 1;
+}
+
+#define PAD2(v) (w = UlongToDec((v), n), w < 2 ? (out[0] = '0', out[1] = n[0], out += 2) : (out[0] = n[0], out[1] = n[1], out += 2))
+
+/* "YYYY-MM-DD HH:MM:SS", for the manifest header's INSTALLED= field. */
+static VOID FormatTimestamp(char *out /* >= 20 bytes */)
+{
+	ULONG year, month, day, hour, min, sec;
+	char n[8];
+	ULONG w;
+
+	ComputeDateTime(&year, &month, &day, &hour, &min, &sec);
+
+	w = UlongToDec(year, n); out[0] = n[0]; out[1] = n[1]; out[2] = n[2]; out[3] = n[3]; out += 4;
+	*out++ = '-'; PAD2(month);
+	*out++ = '-'; PAD2(day);
+	*out++ = ' '; PAD2(hour);
+	*out++ = ':'; PAD2(min);
+	*out++ = ':'; PAD2(sec);
+	*out = '\0';
+}
+
+/* "YYYYMMDD-HHMMSS", filename-safe (no ':' or spaces -- ':' is
+ * AmigaDOS's device separator, not legal mid-filename), for archive/
+ * <pkg>-<timestamp>.manifest names. */
+VOID MI_FormatFileStamp(char *out /* >= 16 bytes */)
+{
+	ULONG year, month, day, hour, min, sec;
+	char n[8];
+	ULONG w;
+
+	ComputeDateTime(&year, &month, &day, &hour, &min, &sec);
+
+	w = UlongToDec(year, n); out[0] = n[0]; out[1] = n[1]; out[2] = n[2]; out[3] = n[3]; out += 4;
+	PAD2(month);
+	PAD2(day);
+	*out++ = '-'; PAD2(hour);
+	PAD2(min);
+	PAD2(sec);
+	*out = '\0';
+}
+
+#undef PAD2
+
+static BOOL EnsureDir(STRPTR path)
+{
+	BPTR lock = CreateDir(path);
+	if (lock) {
+		UnLock(lock);
+		return TRUE;
+	}
+	lock = Lock(path, ACCESS_READ);
+	if (lock) {
+		UnLock(lock);
+		return TRUE; /* already existed */
+	}
+	return FALSE;
+}
+
+BOOL MI_EnsureRoot(VOID)
+{
+	return EnsureDir((STRPTR)NI_ROOT_PATH)
+		&& EnsureDir((STRPTR)NI_PACKAGES_DIR)
+		&& EnsureDir((STRPTR)NI_ARCHIVE_DIR)
+		&& EnsureDir((STRPTR)NI_INDEX_DIR)
+		&& EnsureDir((STRPTR)NI_STARTUP_DIR);
+}
+
+VOID MI_PackagePath(char *out, STRPTR pkgName, STRPTR suffix)
+{
+	ULONG i = 0;
+	STRPTR p;
+	for (p = (STRPTR)NI_PACKAGES_DIR; *p && i < NI_MAX_PATH - 1;) out[i++] = *p++;
+	if (i < NI_MAX_PATH - 1) out[i++] = '/';
+	for (p = pkgName; *p && i < NI_MAX_PATH - 1;) out[i++] = *p++;
+	for (p = suffix; *p && i < NI_MAX_PATH - 1;) out[i++] = *p++;
+	out[i] = '\0';
+}
+
+/* Same "keep everything up to and including the last separator"
+ * semantics as PrimPathonly (prim_query.c's `(pathonly ...)`) -- kept
+ * as its own small copy here rather than shared across the library/CLI
+ * boundary, matching this project's own established convention (see
+ * e.g. ComputeChecksum in api_uninstall.c). Returns "" (never NULL) if
+ * scriptPath has no '/' or ':' at all. */
+static VOID PathOnly(STRPTR scriptPath, char *out, ULONG outSize)
+{
+	STRPTR lastSep = NULL, p;
+	ULONG len, i;
+
+	out[0] = '\0';
+	if (!scriptPath)
+		return;
+	for (p = scriptPath; *p; p++) {
+		if (*p == '/' || *p == ':')
+			lastSep = p;
+	}
+	if (!lastSep)
+		return;
+
+	len = (ULONG)(lastSep - scriptPath) + 1; /* include the separator itself */
+	if (len > outSize - 1)
+		len = outSize - 1;
+	for (i = 0; i < len; i++)
+		out[i] = scriptPath[i];
+	out[len] = '\0';
+}
+
+BPTR MI_CreatePartial(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
+{
+	char path[NI_MAX_PATH];
+	char stamp[24];
+	char installedFrom[NI_MAX_PATH];
+	BPTR fh;
+
+	if (!MI_EnsureRoot())
+		return 0;
+
+	MI_PackagePath(path, pkgName, (STRPTR)".manifest.partial");
+	fh = Open(path, MODE_NEWFILE);
+	if (!fh)
+		return 0;
+
+	FormatTimestamp(stamp);
+	PathOnly(scriptPath, installedFrom, sizeof(installedFrom));
+
+	FPuts(fh, (STRPTR)"PACKAGE="); FPuts(fh, pkgName); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"VERSION="); FPuts(fh, pkgVersion ? pkgVersion : (STRPTR)""); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"INSTALLED="); FPuts(fh, stamp); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"SCRIPT="); FPuts(fh, scriptPath ? scriptPath : (STRPTR)""); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"INSTALLEDFROM="); FPuts(fh, (STRPTR)installedFrom); FPuts(fh, (STRPTR)"\n");
+	FPuts(fh, (STRPTR)"TRACKING=COMPLETE\n");
+	FPuts(fh, (STRPTR)"NOTES=\n");
+	FPuts(fh, (STRPTR)"\n");
+	Flush(fh);
+
+	return fh;
+}
+
+BOOL MI_AppendEntry(BPTR fh, STRPTR fields)
+{
+	LONG r;
+	r = FPuts(fh, (STRPTR)"ENTRY ");
+	if (r == 0) r = FPuts(fh, fields);
+	if (r == 0) r = FPuts(fh, (STRPTR)"\n");
+	Flush(fh);
+	return r == 0; /* FPuts returns 0 on success, non-zero on error */
+}
+
+BOOL MI_AppendNote(BPTR fh, STRPTR text)
+{
+	LONG r;
+	r = FPuts(fh, (STRPTR)"NOTE=");
+	if (r == 0) r = FPuts(fh, text);
+	if (r == 0) r = FPuts(fh, (STRPTR)"\n");
+	Flush(fh);
+	return r == 0;
+}
+
+BOOL MI_FinishAndCommit(BPTR fh, STRPTR pkgName)
+{
+	char partial[NI_MAX_PATH], final[NI_MAX_PATH];
+
+	FPuts(fh, (STRPTR)"END\n");
+	Close(fh);
+
+	MI_PackagePath(partial, pkgName, (STRPTR)".manifest.partial");
+	MI_PackagePath(final, pkgName, (STRPTR)".manifest");
+
+	/* AmigaDOS's Rename() -- unlike POSIX rename() -- fails outright if
+	 * the destination already exists rather than replacing it (confirmed
+	 * the hard way against index_io.c's II_Rebuild(), see the comment
+	 * there). Reinstalling over an existing package name would silently
+	 * fail to commit without this. DeleteFile() failing just means there
+	 * was no prior install of this name, fine; a real leftover-.partial
+	 * detection/prompt for "already installed" is a Phase 5 UX concern,
+	 * not a crash-safety one -- this is only about not silently losing
+	 * the new manifest on a same-name reinstall. */
+	DeleteFile(final);
+	return Rename(partial, final) != 0;
+}
+
+VOID MI_FinishAndAbort(BPTR fh, STRPTR pkgName)
+{
+	char partial[NI_MAX_PATH], aborted[NI_MAX_PATH];
+
+	Close(fh);
+
+	MI_PackagePath(partial, pkgName, (STRPTR)".manifest.partial");
+	MI_PackagePath(aborted, pkgName, (STRPTR)".manifest.aborted");
+	Rename(partial, aborted);
+}
+
+BOOL MI_ReadLine(BPTR fh, char *buf, ULONG bufSize)
+{
+	STRPTR r = FGets(fh, buf, bufSize);
+	ULONG len;
+
+	if (!r)
+		return FALSE;
+
+	len = 0;
+	while (buf[len])
+		len++;
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+		buf[--len] = '\0';
+
+	return TRUE;
+}
+
+BOOL MI_GetToken(STRPTR line, STRPTR key, char *out, ULONG outSize)
+{
+	STRPTR p = line;
+	ULONG keyLen = 0;
+	STRPTR k = key;
+	while (*k) { keyLen++; k++; }
+
+	while (*p) {
+		while (*p == ' ')
+			p++;
+		if (!*p)
+			break;
+
+		{
+			BOOL match = TRUE;
+			ULONG i;
+			for (i = 0; i < keyLen; i++) {
+				if (p[i] != key[i]) { match = FALSE; break; }
+			}
+			if (match && p[keyLen] == '=') {
+				STRPTR v = p + keyLen + 1;
+				ULONG n = 0;
+				if (*v == '"') {
+					v++;
+					while (*v && *v != '"' && n < outSize - 1)
+						out[n++] = *v++;
+				} else {
+					while (*v && *v != ' ' && n < outSize - 1)
+						out[n++] = *v++;
+				}
+				out[n] = '\0';
+				return TRUE;
+			}
+		}
+
+		if (*p == '"') {
+			p++;
+			while (*p && *p != '"')
+				p++;
+			if (*p == '"')
+				p++;
+		} else {
+			while (*p && *p != ' ')
+				p++;
+		}
+	}
+	return FALSE;
+}
+
+BOOL MI_ReadPackageInfo(STRPTR pkgName, struct NIPackageInfo *out)
+{
+	char path[NI_MAX_PATH];
+	char line[256];
+	BPTR fh;
+	BOOL sawPackage = FALSE;
+	char tok[16];
+
+	MI_PackagePath(path, pkgName, (STRPTR)".manifest");
+	fh = Open(path, MODE_OLDFILE);
+	if (!fh)
+		return FALSE;
+
+	{
+		ULONG i = 0;
+		STRPTR p;
+		for (p = pkgName; *p && i < NI_MAX_NAME - 1;) out->Name[i++] = *p++;
+		out->Name[i] = '\0';
+	}
+	out->Version[0] = '\0';
+	out->Installed[0] = '\0';
+	out->Script[0] = '\0';
+	out->Tracking = NI_TRACKING_COMPLETE;
+	out->EntryCount = 0;
+	out->Notes[0] = '\0';
+	out->InstalledFrom[0] = '\0';
+
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		if (!line[0])
+			break; /* blank line ends the header block */
+
+		if (StartsWith(line, (STRPTR)"PACKAGE=")) {
+			sawPackage = TRUE;
+		} else if (StartsWith(line, (STRPTR)"VERSION=")) {
+			MI_GetToken(line, (STRPTR)"VERSION", out->Version, sizeof(out->Version));
+		} else if (StartsWith(line, (STRPTR)"INSTALLED=")) {
+			ULONG i = 0;
+			STRPTR p = line + 10;
+			while (*p && i < sizeof(out->Installed) - 1)
+				out->Installed[i++] = *p++;
+			out->Installed[i] = '\0';
+		} else if (StartsWith(line, (STRPTR)"INSTALLEDFROM=")) {
+			ULONG i = 0;
+			STRPTR p = line + 14;
+			while (*p && i < sizeof(out->InstalledFrom) - 1)
+				out->InstalledFrom[i++] = *p++;
+			out->InstalledFrom[i] = '\0';
+		} else if (StartsWith(line, (STRPTR)"SCRIPT=")) {
+			ULONG i = 0;
+			STRPTR p = line + 7;
+			while (*p && i < sizeof(out->Script) - 1)
+				out->Script[i++] = *p++;
+			out->Script[i] = '\0';
+		} else if (StartsWith(line, (STRPTR)"TRACKING=")) {
+			MI_GetToken(line, (STRPTR)"TRACKING", tok, sizeof(tok));
+			out->Tracking = StrEq(tok, (STRPTR)"PARTIAL") ? NI_TRACKING_PARTIAL : NI_TRACKING_COMPLETE;
+		}
+	}
+
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		if (StartsWith(line, (STRPTR)"ENTRY ")) {
+			out->EntryCount++;
+		} else if (StartsWith(line, (STRPTR)"NOTE=")) {
+			/* Append-only format: NI_MarkIncompleteTracking couldn't go
+			 * back and rewrite the header's TRACKING= line, so any NOTE=
+			 * line found here overrides it -- see docs/MANIFEST-FORMAT.md. */
+			out->Tracking = NI_TRACKING_PARTIAL;
+			{
+				ULONG len = 0;
+				STRPTR p;
+				for (p = out->Notes; *p; p++) len++;
+				if (len > 0 && len < sizeof(out->Notes) - 2) {
+					out->Notes[len++] = ';';
+					out->Notes[len++] = ' ';
+				}
+				for (p = line + 5; *p && len < sizeof(out->Notes) - 1; p++)
+					out->Notes[len++] = *p;
+				out->Notes[len] = '\0';
+			}
+		} else if (StrEq(line, (STRPTR)"END")) {
+			break;
+		}
+	}
+
+	Close(fh);
+	return sawPackage;
+}
+
+BPTR MI_OpenEntries(STRPTR pkgName)
+{
+	char path[NI_MAX_PATH];
+	char line[256];
+	BPTR fh;
+
+	MI_PackagePath(path, pkgName, (STRPTR)".manifest");
+	fh = Open(path, MODE_OLDFILE);
+	if (!fh)
+		return 0;
+
+	/* Skip the header block up to (and including) the blank line. */
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		if (!line[0])
+			break;
+	}
+
+	return fh;
+}
+
+BPTR MI_OpenPartialEntries(STRPTR pkgName)
+{
+	char path[NI_MAX_PATH];
+	char line[256];
+	BPTR fh;
+
+	MI_PackagePath(path, pkgName, (STRPTR)".manifest.partial");
+	fh = Open(path, MODE_OLDFILE);
+	if (!fh)
+		return 0;
+
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		if (!line[0])
+			break;
+	}
+
+	return fh;
+}
+
+BOOL MI_ReadNextEntry(BPTR fh, struct NIFileEntry *out)
+{
+	char line[256];
+	char tok[NI_MAX_PATH];
+
+	for (;;) {
+		if (!MI_ReadLine(fh, line, sizeof(line)))
+			return FALSE; /* EOF -- a truncated .partial ends here too */
+
+		if (StrEq(line, (STRPTR)"END"))
+			return FALSE;
+
+		if (!StartsWith(line, (STRPTR)"ENTRY "))
+			continue;
+
+		out->Type = 0;
+		out->Path[0] = '\0';
+		out->Name[0] = '\0';
+		out->Flags = 0;
+		out->Size = 0;
+		out->Checksum = 0;
+		out->Before[0] = '\0';
+		out->After[0] = '\0';
+
+		if (!MI_GetToken(line, (STRPTR)"TYPE", tok, sizeof(tok)))
+			continue;
+
+		if (StrEq(tok, (STRPTR)"DIR")) out->Type = NI_ENTRY_DIR;
+		else if (StrEq(tok, (STRPTR)"FILE")) out->Type = NI_ENTRY_FILE;
+		else if (StrEq(tok, (STRPTR)"ASSIGN")) out->Type = NI_ENTRY_ASSIGN;
+		else if (StrEq(tok, (STRPTR)"TOOLTYPE")) out->Type = NI_ENTRY_TOOLTYPE;
+		else if (StrEq(tok, (STRPTR)"STARTUP")) out->Type = NI_ENTRY_STARTUP;
+		else continue;
+
+		MI_GetToken(line, (STRPTR)"PATH", out->Path, sizeof(out->Path));
+
+		if (out->Type == NI_ENTRY_FILE) {
+			char shared[8];
+			if (MI_GetToken(line, (STRPTR)"SHARED", shared, sizeof(shared)) && StrEq(shared, (STRPTR)"YES"))
+				out->Flags |= NIF_SHARED;
+			else
+				out->Flags |= NIF_PRIVATE;
+			if (MI_GetToken(line, (STRPTR)"SIZE", tok, sizeof(tok)))
+				out->Size = DecToUlong(tok);
+			if (MI_GetToken(line, (STRPTR)"CHECKSUM", tok, sizeof(tok)))
+				out->Checksum = HexToUlong(tok);
+		} else if (out->Type == NI_ENTRY_ASSIGN) {
+			MI_GetToken(line, (STRPTR)"NAME", out->Name, sizeof(out->Name));
+		} else if (out->Type == NI_ENTRY_TOOLTYPE) {
+			MI_GetToken(line, (STRPTR)"BEFORE", out->Before, sizeof(out->Before));
+			MI_GetToken(line, (STRPTR)"AFTER", out->After, sizeof(out->After));
+		} else if (out->Type == NI_ENTRY_STARTUP) {
+			MI_GetToken(line, (STRPTR)"MARKER", out->Name, sizeof(out->Name));
+			if (MI_GetToken(line, (STRPTR)"DIFFID", tok, sizeof(tok)))
+				out->Size = DecToUlong(tok); /* DIFFID reuses the Size field, see niapi.h */
+		}
+
+		return TRUE;
+	}
+}
+
+/* Exposed for api_record.c to format ENTRY field strings without
+ * duplicating the decimal/hex conversion helpers above. */
+ULONG MI_FormatDec(ULONG val, char *out) { return UlongToDec(val, out); }
+VOID  MI_FormatHex8(ULONG val, char *out) { UlongToHex8(val, out); }

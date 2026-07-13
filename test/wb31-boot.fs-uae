@@ -1,0 +1,29 @@
+[config]
+amiga_model = A1200
+kickstart_file = /home/john/amiga/roms/kick31.rom
+
+# Silence the on-screen toast overlays (CPU governor warning, general
+# notifications) that cover the emulated screen and can obscure CLI output.
+governor_warning = 0
+notification_duration = 0
+
+# Frozen WB3.1 + latest SetPatch baseline (one-time snapshot, copied from
+# BartTemp's baseline/ -- see ../baseline/ and ../README.md). Boots as DH0
+# so the tool under test runs against a real, patched OS instead of the
+# bare Kickstart ROM the F5 debug launch (.vscode/launch.json) uses.
+#
+# Absolute paths deliberately, not relative: fs-uae does not resolve a bare
+# ".." consistently relative to this config file's directory (unlike
+# "../baseline", which does resolve correctly) -- it silently fell back to
+# resolving relative to the CWD `fs-uae` was launched from, mounting the
+# wrong directory with no error. Absolute paths sidestep that quirk.
+hard_drive_0 = /home/john/Documents/Code/NewInstall/baseline
+hard_drive_0_label = WB31
+
+# The project directory itself, mounted read/write so freshly built
+# out/NewInstall and out/newinstall.library are visible inside the booted
+# OS immediately after `make`, with no copy/deploy step for the project
+# mount -- User-Startup still Copy's the library into LIBS: since
+# OpenLibrary() only searches LIBS:/the current dir, not arbitrary mounts.
+hard_drive_1 = /home/john/Documents/Code/NewInstall
+hard_drive_1_label = NewInstall

@@ -1,0 +1,10 @@
+PACKAGE=ThirdApp
+VERSION=0.9
+INSTALLED=2026-07-12 15:00:00
+SCRIPT=Install
+TRACKING=PARTIAL
+NOTES=Hand-written test fixture simulating a Phase-3 escape-hatch (execute/run) package
+
+ENTRY TYPE=DIR PATH="SYS:ThirdApp"
+ENTRY TYPE=FILE PATH="SYS:ThirdApp/ThirdApp" SHARED=NO SIZE=2048 CHECKSUM=deadbeef
+END

@@ -1,0 +1,34 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "amiga",
+            "request": "launch",
+            "preLaunchTask": "compile",
+            "name": "Amiga 1200",
+            "config": "A1200",
+            "program": "${workspaceFolder}/out/NewInstall",
+            "kickstart": "/home/john/amiga/roms/kick31.rom",
+            "emuargs": [
+                "--pointer_integration=1",
+                "--governor_warning=0",
+                "--notification_duration=0"
+            ],
+            "internalConsoleOptions": "openOnSessionStart"
+        },
+        {
+            "type": "amiga",
+            "request": "launch",
+            "preLaunchTask": "compile",
+            "name": "Amiga 500 (KS 3.1)",
+            "config": "A500",
+            "program": "${workspaceFolder}/${config:amiga.program}",
+            "kickstart": "${config:amiga.rom-paths.A500}",
+            "emuargs": [
+                "--governor_warning=0",
+                "--notification_duration=0"
+            ],
+            "internalConsoleOptions": "openOnSessionStart"
+        }
+    ]
+}
