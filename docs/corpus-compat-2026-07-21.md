@@ -1,0 +1,333 @@
+# NewInstall corpus compatibility report (185 scripts)
+
+Generated 2026-07-21 against /mnt/share/Amiga/Install after the
+lisp-handling audit fixes. 'FIXED TONIGHT' = the script uses a
+language feature that was broken/missing before tonight's changes
+and works now (static analysis; live testing still recommended).
+
+- OK (no known blockers): 179
+- Still blocked: 6
+- Scripts exercising tonight's fixes: 123
+
+## Scripts with remaining blockers
+
+- `AmiTradeCenter/Install` -- needs: openwbobject, querydisplay
+- `AmigaOS/BoingBags/BoingBag3.9-1/Install` -- needs: querydisplay
+- `AmigaOS/BoingBags/BoingBag3.9-2/Install` -- needs: querydisplay
+- `AmigaOS/BoingBags/BoingBag3.9-3/Install` -- needs: querydisplay
+- `AmigaOS/BoingBags/BoingBag3.9-4/Install` -- needs: querydisplay
+- `SimpleFTP/InstallOS3.5` -- needs: openwbobject
+
+## Scripts exercising tonight's fixes
+
+- `ADPro/Install-ADPro` -- single-quote-string, protect
+- `AHI/Install AHI` -- single-quote-string, esc-octal, multi-pair-set, patmatch, protect
+- `AmFTP/Install_AmFTP` -- single-quote-string
+- `AmiTradeCenter/Install` -- hex-literal, single-quote-string (+V44 no-ops: closemedia,effect,showmedia)
+- `AmigaOS/BoingBags/BoingBag3.9-1/Install` -- hex-literal, single-quote-string, patmatch, protect, user (+V44 no-ops: closemedia,effect,showmedia)
+- `AmigaOS/BoingBags/BoingBag3.9-2/Contribution/ClassAction/ClassAction.install` -- single-quote-string (+V44 no-ops: showmedia)
+- `AmigaOS/BoingBags/BoingBag3.9-2/Install` -- hex-literal, single-quote-string (+V44 no-ops: closemedia,effect,retrace,showmedia,trace)
+- `AmigaOS/BoingBags/BoingBag3.9-3/Install` -- hex-literal, single-quote-string (+V44 no-ops: effect,retrace,trace)
+- `AmigaOS/BoingBags/BoingBag3.9-4/Install` -- hex-literal (+V44 no-ops: effect,retrace,trace)
+- `Apdf1.6/Install` -- single-quote-string, patmatch
+- `ArtPRO_Install/jpeg-cdc_dist/Install` -- getdevice
+- `Ced4.2/EXTRAS/APPLICATIONS/ASWARMII_2.0/ASWARMII-INSTALL` -- single-quote-string
+- `Ced4.2/EXTRAS/APPLICATIONS/CYBERVIEW_3.0A/JPEG_CDC/INSTALL` -- getdevice
+- `Ced4.2/EXTRAS/APPLICATIONS/CYBERWINDOW_3.1/JPEG_CDC/INSTALL` -- getdevice
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/IDE-FIX/C/INSTALLLS120` -- protect, user
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/IDE-FIX/C/UNINSTALL` -- protect, user
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/IDE-FIX/INSTALL` -- protect, user
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/NSDPATCH/INSTALL` -- single-quote-string, patmatch, user
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/TRITON/INSTALL/INSTALL TRITON` -- single-quote-string
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/TRITON/INSTALL/WORKBENCH_2.1+/INSTALL TRITON` -- single-quote-string, user
+- `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/INSTALL` -- single-quote-string, patmatch, user
+- `Ced4.2/EXTRAS/APPLICATIONS/RDB-SALV_1.1/INSTALL` -- patmatch
+- `Ced4.2/EXTRAS/SCRIPT_PACKAGES/MCED_1.2/INSTALL MCED` -- user
+- `Ced4.2/EXTRAS/SCRIPT_PACKAGES/PUMPKIN/INSTALL` -- single-quote-string
+- `Ced4.2/INSTALL_CYGNUSED` -- patmatch, protect
+- `ClassAct2Demo/ClassAct/Install_Classes` -- single-quote-string
+- `CyberGL/CyberGL/Install_CyberGL` -- single-quote-string
+- `Cybergraphx/CGraphx43RC6/CGXV4_Update` -- single-quote-string
+- `DOpus/Install` -- single-quote-string, user
+- `DPaintV/Deutsch-DeluxePaintV` -- multi-pair-set, user
+- `DPaintV/Français-DeluxePaintV` -- multi-pair-set, user
+- `DPaintV/Install-DeluxePaintV` -- multi-pair-set, user
+- `DSP3210/Install-DSP3210` -- single-quote-string
+- `DeliTracker_II/Install-DT_II` -- single-quote-string, getdevice
+- `DiskSalv4/MakeBoot` -- multi-pair-set
+- `FTPMount/Install` -- single-quote-string
+- `HardwareStuff/AA3000/DSP3210/Install-DSP3210` -- single-quote-string
+- `HardwareStuff/CV64/Install_CV64-3D` -- single-quote-string, user
+- `HardwareStuff/CV64/jpeg_cdc/Install` -- getdevice
+- `HardwareStuff/CV64/tools/CyberBackUp-UnInstall` -- single-quote-string
+- `HardwareStuff/CV64/tools/CyberBackUp-UnInstallV3` -- single-quote-string
+- `HardwareStuff/CVPPC/cgxv3_install` -- single-quote-string
+- `HardwareStuff/CyberGL/Install_CyberGL` -- single-quote-string
+- `HardwareStuff/P5-SCSITools_31/Install_SCSI` -- single-quote-string
+- `HardwareStuff/P5-SCSITools_V2.4/Install.scsi` -- single-quote-string
+- `HardwareStuff/P5-Systemdisk431/Install.060` -- single-quote-string
+- `HardwareStuff/Warp3D/Install_Warp3D` -- hex-literal, single-quote-string (+V44 no-ops: effect,showmedia)
+- `Installer43_3/SampleScripts/Surfer-Install` -- single-quote-string, user
+- `Installer43_3/SampleScripts/install-test` -- single-quote-string
+- `MCC/MCC_BetterString/Install-MCC` -- bin-literal
+- `MCC/MCC_NList/Install-MCC` -- bin-literal
+- `MCC/MCC_Popph/MCC-Install` -- bin-literal, single-quote-string, esc-hex, patmatch
+- `MCC/MCC_TextEditor/Install-MCC` -- bin-literal
+- `MCC/MCC_TheBar/Install-MCC` -- bin-literal
+- `MCC_Lamp/MCC-Install` -- bin-literal, single-quote-string, esc-hex, patmatch
+- `MCC_NList/Install-MCC` -- bin-literal
+- `MCC_TextInput/MCC_Textinput/Install_Textinput` -- single-quote-string
+- `MCC_TheBar/Install-MCC` -- bin-literal
+- `MCP/Install_MCP` -- single-quote-string
+- `MMULib/Install/Install` -- patmatch, user
+- `MUI-5.0-20210831-os3/MUI/Install-MUI` -- single-quote-string
+- `MUI/Install-MUI` -- single-quote-string
+- `MakeCD/MakeCD32c-internet/MakeCD_3.2c/Goodies/NSDPatch/Install` -- single-quote-string, patmatch, user
+- `MakeCD/MakeCD32c-internet/MakeCD_3.2c/Install` -- single-quote-string, patmatch, user
+- `Miami/Miami32b2-main/Miami32b_Install/Install_Miami` -- single-quote-string, patmatch
+- `Micromys/Micromys-Install` -- single-quote-string
+- `Micromys/Micromys/Micromys-Install` -- single-quote-string
+- `ModePro/InstallModePro` -- single-quote-string
+- `MysticView/MysticView/Install` -- patmatch
+- `NSDPatch/Install` -- single-quote-string, patmatch, user
+- `NSDPatch43_20/NSDPatch/Install` -- single-quote-string, patmatch, user
+- `Network/AmiTCP-3.0b2/Install_AmiTCP` -- hex-literal, multi-pair-set, patmatch, protect
+- `Network/Roadshow-Demo/Roadshow-Demo/Install_Roadshow` -- single-quote-string
+- `NewIconsV4/Install/Install_NewIcons` -- single-quote-string, esc-other, patmatch
+- `PFS3_53/PFS3/Install` -- single-quote-string, patmatch, protect, user
+- `PFS3_53/PFS3_53/PFS3/Install` -- single-quote-string, patmatch, protect, user
+- `PPC/BVisiondisk/cgxv3_install` -- single-quote-string
+- `PPC/WarpUp51/WarpUP Install-Script` -- single-quote-string, patmatch
+- `Picasso96-3.4.0/Picasso96Install/InstallPicasso96` -- hex-literal, single-quote-string, patmatch, protect, user
+- `Picasso96-3.6.2/Picasso96Install/InstallPicasso96` -- hex-literal, single-quote-string, patmatch, protect, user
+- `Picasso96-3.6.3/Picasso96Install/InstallPicasso96` -- hex-literal, single-quote-string, patmatch, protect, user
+- `PictDT43/PictureDT-V43/Install` -- single-quote-string
+- `PictDT43/jpeg_cdc/Install` -- getdevice
+- `PoseidonV4/PoseidonV4/Poseidon-Install` -- single-quote-string, esc-other
+- `PowerSnap/Install` -- user
+- `RTGMaster/Install_RTGMaster` -- single-quote-string
+- `ReOrg/Install_ReOrg` -- single-quote-string, user
+- `ReqTools/RexxReqTools/Install` -- user
+- `Roadshow/Roadshow-Demo-1.15/Backup_Roadshow_Config` -- single-quote-string
+- `Roadshow/Roadshow-Demo-1.15/Install_Roadshow` -- single-quote-string
+- `Roadshow/Roadshow-Demo-1.15/Uninstall_Roadshow` -- single-quote-string
+- `SimpleFTP/Install` -- user
+- `SimpleFTP/InstallOS3.5` -- hex-literal, single-quote-string, user (+V44 no-ops: closemedia,effect,showmedia)
+- `SimpleFTP/InstallOS3.x` -- user
+- `StormC4/Contributions/PowerPC-WarpOS/WarpUP Install-Script` -- single-quote-string, patmatch
+- `StormC4/Install` -- hex-literal, single-quote-string, patmatch, user (+V44 no-ops: closemedia,effect,showmedia)
+- `StormMesa/68k/Install_StormMesa` -- single-quote-string
+- `StormMesa/PPC/Install_StormMesa` -- single-quote-string
+- `ToolManager/Install/Install_ToolManager` -- single-quote-string, esc-hex
+- `Visage/Install Visage` -- single-quote-string, patmatch
+- `VisualPrefs/VisualPrefs/Install` -- single-quote-string, protect
+- `Voyager-295/Install_Voyager` -- single-quote-string
+- `Warp3D tutorials/25-Warp3D/Install_Warp3D` -- hex-literal, single-quote-string (+V44 no-ops: effect,showmedia)
+- `Warp3D/Install_Warp3D` -- hex-literal, single-quote-string (+V44 no-ops: effect,showmedia)
+- `WarpDT/WarpBMPdt/WarpBMPdt/Install_WarpBMP` -- single-quote-string, esc-hex
+- `WarpDT/WarpDTPrefs/WarpDTPrefs/Install_WarpDTPrefs` -- esc-hex
+- `WarpDT/WarpJPEGdt/WarpJPEGdt/Install_WarpJPEG` -- single-quote-string, esc-hex
+- `WarpDT/WarpPCXdt/WarpPCXdt/Install_WarpPCX` -- single-quote-string, esc-hex
+- `WarpDT/WarpPNGdt/WarpPNGdt/Install_WarpPNG` -- single-quote-string, esc-hex
+- `WarpDT/WarpPSDdt/WarpPSDdt/Install_WarpPSD` -- single-quote-string, esc-hex
+- `WarpDT/WarpTIFFdt/WarpTIFFdt/Install_WarpTIFF` -- single-quote-string, esc-hex
+- `WarpDT/WarpWebPdt/WarpWebPdt/Install_WarpWebP` -- single-quote-string, esc-hex
+- `YAM/Install/Install-YAM` -- hex-literal
+- `filesysbox.m68k-amigaos/filesysbox/Install` -- patmatch
+- `mui38usr/MUI/Install-MUI` -- single-quote-string
+- `smb2fs-master/Install-OS3` -- patmatch
+- `smb2fs.m68k-amigaos/smb2fs/Install` -- patmatch
+- `smb2fs/Install` -- patmatch
+- `smbfs-2.1-68k/smb2fs.m68k-amigaos/smb2fs/Install` -- patmatch
+- `telser/telser_install` -- single-quote-string
+- `ttflib68060/ttflib68060_0.85/ttflib68060/Install-ttflib` -- patmatch
+- `xvs/Install` -- hex-literal (+V44 no-ops: effect)
+- `xvslibrary/xvs/Install` -- hex-literal (+V44 no-ops: effect)
+
+## All scripts, verdict table
+
+- OK `ADPro/Install-ADPro`
+- OK `AHI/BGUI/Install BGUI`
+- OK `AHI/Install AHI`
+- OK `AmFTP/Install_AmFTP`
+- OK `AmiSSL-1.1-Full/AmiSSL/Install-AmiSSL`
+- OK `AmiSSL-2.2-Full/AmiSSL/Install-AmiSSL`
+- OK `AmiSSL-4.9/AmiSSL/Install-AmiSSL`
+- OK `AmiSSL-5.18-OS3/AmiSSL/Install-AmiSSL`
+- OK `AmiSSL/Install-AmiSSL`
+- BLOCKED(openwbobject,querydisplay) `AmiTradeCenter/Install`
+- OK `AmigaOS/BoingBags/BoingBag3.9-1/Contribution/titlebar_ic/Install`
+- BLOCKED(querydisplay) `AmigaOS/BoingBags/BoingBag3.9-1/Install`
+- OK `AmigaOS/BoingBags/BoingBag3.9-2/Contribution/ClassAction/ClassAction.install`
+- OK `AmigaOS/BoingBags/BoingBag3.9-2/Contribution/OpenURL/Install OpenURL`
+- BLOCKED(querydisplay) `AmigaOS/BoingBags/BoingBag3.9-2/Install`
+- OK `AmigaOS/BoingBags/BoingBag3.9-2/LocaleUpdate/Install Locale`
+- BLOCKED(querydisplay) `AmigaOS/BoingBags/BoingBag3.9-3/Install`
+- BLOCKED(querydisplay) `AmigaOS/BoingBags/BoingBag3.9-4/Install`
+- OK `Apdf1.6/Install`
+- OK `ArtPRO_Install/Install`
+- OK `ArtPRO_Install/jpeg-cdc_dist/Install`
+- OK `BoardsLib/BoardsLib/BoardsLibInstall`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/ASWARMII_2.0/ASWARMII-INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/BARFLY_1.28/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/BEYONDTHEDARK_1.10/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/CYBERVIEW_3.0A/JPEG_CDC/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/CYBERWINDOW_3.1/JPEG_CDC/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/IDE-FIX/C/INSTALLLS120`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/IDE-FIX/C/UNINSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/IDE-FIX/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/NSDPATCH/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/TRITON/INSTALL/INSTALL TRITON`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/GOODIES/TRITON/INSTALL/WORKBENCH_2.1+/INSTALL TRITON`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/MAKECD_2.5/INSTALL`
+- OK `Ced4.2/EXTRAS/APPLICATIONS/RDB-SALV_1.1/INSTALL`
+- OK `Ced4.2/EXTRAS/SCRIPT_PACKAGES/MCED_1.2/INSTALL MCED`
+- OK `Ced4.2/EXTRAS/SCRIPT_PACKAGES/PUMPKIN/INSTALL`
+- OK `Ced4.2/INSTALL_CYGNUSED`
+- OK `ClassAct2Demo/ClassAct/Install_Classes`
+- OK `CyberGL/CyberGL/Install_CyberGL`
+- OK `Cybergraphx/CGraphx43RC6/CGXV4_Update`
+- OK `DOpus/Install`
+- OK `DPaintV/Deutsch-DeluxePaintV`
+- OK `DPaintV/Français-DeluxePaintV`
+- OK `DPaintV/Install-DeluxePaintV`
+- OK `DSP3210/Install-DSP3210`
+- OK `DeliTracker_II/Install-DT_II`
+- OK `DiskSalv4/Install`
+- OK `DiskSalv4/MakeBoot`
+- OK `FTPMount/Install`
+- OK `FastATA4000v3.1a3.9/FastATA-Install`
+- OK `HardwareStuff/AA3000/DSP3210/Install-DSP3210`
+- OK `HardwareStuff/CV64/Install_CV64-3D`
+- OK `HardwareStuff/CV64/jpeg_cdc/Install`
+- OK `HardwareStuff/CV64/tools/CyberBackUp-UnInstall`
+- OK `HardwareStuff/CV64/tools/CyberBackUp-UnInstallV3`
+- OK `HardwareStuff/CV64/tools/CyberVerV3`
+- OK `HardwareStuff/CVPPC/cgxv3_install`
+- OK `HardwareStuff/CyberGL/Install_CyberGL`
+- OK `HardwareStuff/P5-SCSITools_31/Install_SCSI`
+- OK `HardwareStuff/P5-SCSITools_V2.4/Install.scsi`
+- OK `HardwareStuff/P5-Systemdisk431/Install.060`
+- OK `HardwareStuff/P5-Systemdisk431/Install.060D`
+- OK `HardwareStuff/Warp3D/Install_Warp3D`
+- OK `Installer43_3/SampleScripts/Surfer-Install`
+- OK `Installer43_3/SampleScripts/install-test`
+- OK `MCC/MCC_BetterString/Install-MCC`
+- OK `MCC/MCC_NList/Install-MCC`
+- OK `MCC/MCC_Popph/MCC-Install`
+- OK `MCC/MCC_TextEditor/Install-MCC`
+- OK `MCC/MCC_TheBar/Install-MCC`
+- OK `MCC_Lamp/MCC-Install`
+- OK `MCC_NList/Install-MCC`
+- OK `MCC_TextInput/MCC_Textinput/Install_Textinput`
+- OK `MCC_TheBar/Install-MCC`
+- OK `MCC_Urltext/Install`
+- OK `MCP/Install_MCP`
+- OK `MMULib/Install/Install`
+- OK `MUI-5.0-20210831-os3/MUI/Install-MUI`
+- OK `MUI/Install-MUI`
+- OK `MakeCD/MakeCD32c-internet/MakeCD_3.2c/Goodies/NSDPatch/Install`
+- OK `MakeCD/MakeCD32c-internet/MakeCD_3.2c/Install`
+- OK `Miami/Miami32b2-main/Miami32b_Install/Install_Miami`
+- OK `Micromys/Micromys-Install`
+- OK `Micromys/Micromys/Micromys-Install`
+- OK `Mline/Mline_HDInstall`
+- OK `ModePro/InstallModePro`
+- OK `MysticView/MysticView/Install`
+- OK `NSDPatch/Install`
+- OK `NSDPatch43_20/NSDPatch/Install`
+- OK `Network/3c589/Install`
+- OK `Network/AmiTCP-3.0b2/Install_AmiTCP`
+- OK `Network/Roadshow-Demo/Roadshow-Demo/Install_Roadshow`
+- OK `Network/prism2/Install`
+- OK `Network/prism2v2/Install`
+- OK `NewIconsV4/Install/Install_NewIcons`
+- OK `OpenURL/Install`
+- OK `PFS3_53/PFS3/Install`
+- OK `PFS3_53/PFS3_53/PFS3/Install`
+- OK `PPC/BVisiondisk/cgxv3_install`
+- OK `PPC/HighendAmiga/PPC/ppclibemu/Installer_Script`
+- OK `PPC/WarpUp51/WarpUP Install-Script`
+- OK `PPLib/Install`
+- OK `PicShow/Install`
+- OK `Picasso96-3.4.0/Picasso96Install/Drivers/ADPro/InstallADPro`
+- OK `Picasso96-3.4.0/Picasso96Install/Drivers/Photogenics/InstallPhotogenics`
+- OK `Picasso96-3.4.0/Picasso96Install/Drivers/shapeshifter/InstallShapeShifter`
+- OK `Picasso96-3.4.0/Picasso96Install/InstallPicasso96`
+- OK `Picasso96-3.6.2/Picasso96Install/Drivers/ADPro/InstallADPro`
+- OK `Picasso96-3.6.2/Picasso96Install/Drivers/Photogenics/InstallPhotogenics`
+- OK `Picasso96-3.6.2/Picasso96Install/Drivers/shapeshifter/InstallShapeShifter`
+- OK `Picasso96-3.6.2/Picasso96Install/InstallPicasso96`
+- OK `Picasso96-3.6.3/Picasso96Install/Drivers/ADPro/InstallADPro`
+- OK `Picasso96-3.6.3/Picasso96Install/Drivers/Photogenics/InstallPhotogenics`
+- OK `Picasso96-3.6.3/Picasso96Install/Drivers/shapeshifter/InstallShapeShifter`
+- OK `Picasso96-3.6.3/Picasso96Install/InstallPicasso96`
+- OK `PictDT43/PictureDT-V43/Install`
+- OK `PictDT43/jpeg_cdc/Install`
+- OK `PlaySID3.0/Install_Library`
+- OK `PopupMenuUser/Install`
+- OK `PoseidonV4/PoseidonV4/Poseidon-Install`
+- OK `PowerSnap/Install`
+- OK `RMH/Install`
+- OK `RTGMaster/Install_RTGMaster`
+- OK `ReOrg/Install_ReOrg`
+- OK `ReqTools/Install ReqTools`
+- OK `ReqTools/RexxReqTools/Install`
+- OK `Roadshow/Roadshow-Demo-1.15/Backup_Roadshow_Config`
+- OK `Roadshow/Roadshow-Demo-1.15/Install_Roadshow`
+- OK `Roadshow/Roadshow-Demo-1.15/Uninstall_Roadshow`
+- OK `RxAsl/Install`
+- OK `SASC/sc655patch/Install_6.55_Patch`
+- OK `SimpleFTP/Install`
+- BLOCKED(openwbobject) `SimpleFTP/InstallOS3.5`
+- OK `SimpleFTP/InstallOS3.x`
+- OK `StormC4/Contributions/PowerPC-WarpOS/WarpUP Install-Script`
+- OK `StormC4/Contributions/PowerPC-WarpOS/WarpUP-WarpOS/PowerUpEmu/Installer_Script`
+- OK `StormC4/Install`
+- OK `StormC4/Install PPC680x0`
+- OK `StormMesa/68k/Install_StormMesa`
+- OK `StormMesa/PPC/Install_StormMesa`
+- OK `SysSpeed/Install`
+- OK `TVPaint/Install_TVPaint3.6`
+- OK `ToolManager/Install/Install_ToolManager`
+- OK `Urltext/Install`
+- OK `VBCC/vbcc_bin_amigaos68k/Install`
+- OK `VBCC/vbcc_bin_powerup/Install`
+- OK `VBCC/vbcc_bin_warpos/Install`
+- OK `VirusZ/Install`
+- OK `Visage/Install Visage`
+- OK `VisualPrefs/VisualPrefs/Install`
+- OK `Voyager-295/Install_Voyager`
+- OK `WHDLoad/Install`
+- OK `WHDLoad_usr_small/WHDLoad/Install`
+- OK `Warp3D tutorials/25-Warp3D/Install_Warp3D`
+- OK `Warp3D/Install_Warp3D`
+- OK `WarpDT/WarpBMPdt/WarpBMPdt/Install_WarpBMP`
+- OK `WarpDT/WarpDTPrefs/WarpDTPrefs/Install_WarpDTPrefs`
+- OK `WarpDT/WarpJPEGdt/WarpJPEGdt/Install_WarpJPEG`
+- OK `WarpDT/WarpPCXdt/WarpPCXdt/Install_WarpPCX`
+- OK `WarpDT/WarpPNGdt/WarpPNGdt/Install_WarpPNG`
+- OK `WarpDT/WarpPSDdt/WarpPSDdt/Install_WarpPSD`
+- OK `WarpDT/WarpTIFFdt/WarpTIFFdt/Install_WarpTIFF`
+- OK `WarpDT/WarpWebPdt/WarpWebPdt/Install_WarpWebP`
+- OK `WarpedVision_1_1_7/WarpedVisionUpdate/WarpedVision Upgrade`
+- OK `YAM/Install/Install-YAM`
+- OK `ZZ9000Installer1_13/ZZ9000Installer/Install ZZ9000`
+- OK `diskimage_device/Install`
+- OK `filesysbox.m68k-amigaos/filesysbox/Install`
+- OK `iffDT402/iffDT402/Install`
+- OK `mui38usr/MUI/Install-MUI`
+- OK `pccard/Install`
+- OK `smb2fs-master/Install`
+- OK `smb2fs-master/Install-AROS`
+- OK `smb2fs-master/Install-OS3`
+- OK `smb2fs.m68k-amigaos/smb2fs/Install`
+- OK `smb2fs/Install`
+- OK `smbfs-2.1-68k/smb2fs.m68k-amigaos/smb2fs/Install`
+- OK `telser/telser_install`
+- OK `ttflib68060/ttflib68060_0.85/ttflib68060/Install-ttflib`
+- OK `warp_fmw_1602/Warp_install`
+- OK `xfdmaster/xfd_User/Install`
+- OK `xvs/Install`
+- OK `xvslibrary/xvs/Install`
+- OK `zz9000/ZZ9000Installer1_8/ZZ9000Installer/Install ZZ9000`

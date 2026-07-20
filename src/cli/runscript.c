@@ -341,6 +341,50 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * to SYS: for a from-scratch install. */
 	EnvSet(env, (STRPTR)"@default-dest", (STRPTR)"SYS:");
 
+	/* Remaining pre-defined variables from the guide's "Pre-Defined
+	 * Variables" node, previously never initialized at all -- an unset
+	 * one reads back as its own literal text via the bareword fallback
+	 * (a `(if @pretend ...)` check would see the TEXT "@pretend"), so
+	 * every documented variable gets a real value even where the
+	 * matching feature is inert in this interpreter:
+	 * - @pretend: always 0 -- PRETEND mode isn't implemented, nothing
+	 *   is ever pretended.
+	 * - @ioerr: last DOS error; kept up to date by run/execute/rexx
+	 *   (see prim_escape.c) per the guide's V42 note.
+	 * - @error-msg / @special-msg: trap/onerror error-text plumbing;
+	 *   initialized empty (this interpreter's simplified trap model
+	 *   doesn't currently populate @error-msg -- see prim_control.c's
+	 *   top comment).
+	 * - @execute-dir: honored by run/execute as the child's current
+	 *   directory when set (see prim_escape.c).
+	 * - @abort-button: replacement text for the Abort gadget;
+	 *   initialized empty (reading it is safe; the GUI windows don't
+	 *   consume it yet).
+	 * - @each-name/@each-type: foreach's loop variables, "" outside
+	 *   any loop rather than self-evaluating literal text.
+	 * - @askXXX-help/@copyXXX-help/...: the documented default help
+	 *   texts scripts append to their own (help ...) strings -- e.g.
+	 *   Miami, SASC and VBCC read these directly. */
+	EnvSet(env, (STRPTR)"@pretend", (STRPTR)"0");
+	EnvSet(env, (STRPTR)"@ioerr", (STRPTR)"0");
+	EnvSet(env, (STRPTR)"@error-msg", (STRPTR)"");
+	EnvSet(env, (STRPTR)"@special-msg", (STRPTR)"");
+	EnvSet(env, (STRPTR)"@execute-dir", (STRPTR)"");
+	EnvSet(env, (STRPTR)"@abort-button", (STRPTR)"");
+	EnvSet(env, (STRPTR)"@each-name", (STRPTR)"");
+	EnvSet(env, (STRPTR)"@each-type", (STRPTR)"");
+	EnvSet(env, (STRPTR)"@askoptions-help", (STRPTR)"Select any combination of the choices, then proceed.");
+	EnvSet(env, (STRPTR)"@askchoice-help", (STRPTR)"Select exactly one of the choices, then proceed.");
+	EnvSet(env, (STRPTR)"@asknumber-help", (STRPTR)"Enter a number, then proceed.");
+	EnvSet(env, (STRPTR)"@askstring-help", (STRPTR)"Enter a text answer, then proceed.");
+	EnvSet(env, (STRPTR)"@askdisk-help", (STRPTR)"Insert the requested disk, then proceed.");
+	EnvSet(env, (STRPTR)"@askfile-help", (STRPTR)"Select a file, then proceed.");
+	EnvSet(env, (STRPTR)"@askdir-help", (STRPTR)"Select a drawer, then proceed.");
+	EnvSet(env, (STRPTR)"@copylib-help", (STRPTR)"A library is copied only if it is newer than an existing one.");
+	EnvSet(env, (STRPTR)"@copyfiles-help", (STRPTR)"The listed files will be copied to the destination drawer.");
+	EnvSet(env, (STRPTR)"@makedir-help", (STRPTR)"A new drawer will be created.");
+	EnvSet(env, (STRPTR)"@startup-help", (STRPTR)"Commands will be added to S:User-Startup so the software works after a reboot.");
+
 	ctx.session = NI_BeginInstall((STRPTR)pkgName, (STRPTR)"", scriptPath);
 	if (!ctx.session) {
 		Printf("Cannot begin install session for %s\n", (ULONG)(STRPTR)pkgName);

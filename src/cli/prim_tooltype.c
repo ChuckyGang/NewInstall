@@ -244,7 +244,13 @@ STRPTR PrimIconinfo(struct EvalCtx *ctx, struct SExpr *call)
 			for (i = 0; val[i] && i < NI_MAX_PATH - 1; i++)
 				copy[i] = val[i];
 			copy[i] = '\0';
-			EnvSet(ctx->env, defToolSym, (STRPTR)copy);
+			/* Leading-'#' strip: the lexer strips '#' off `#var'
+			 * tokens, so a dynamic assignment to the NAME string
+			 * "#deftool" must store under "deftool" or a later
+			 * literal `#deftool` read would never see it -- same
+			 * normalization as symbolset/symbolval (see
+			 * prim_control.c's NormSymName). */
+			EnvSet(ctx->env, (*defToolSym == '#') ? defToolSym + 1 : defToolSym, (STRPTR)copy);
 		}
 	}
 

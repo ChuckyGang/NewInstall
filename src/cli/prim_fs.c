@@ -954,3 +954,150 @@ STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call)
 	NI_RecordFile(ctx->session, dst, IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
 	return dst;
 }
+
+/* (protect <file> [<flags string>] [<decimal mask>] [(safe)]) -- per
+ * the guide's "s_protect" node. One positional argument = GET: returns
+ * the file's protection mask as a number (DOS convention: 1 in the
+ * lower rwed bits means the flag is CLEARED/denied, 1 in hspa means
+ * set), or -1 on failure. A second positional argument = SET: either a
+ * numeric mask written verbatim, or a "+rgr -wgw +e -dgd"-style string
+ * editing individual flags relative to the file's current mask ('g'/
+ * 'o' switch the following rwed flags to the group/other bit sets,
+ * where a 1 bit means GRANTED, per dos/dos.h's FIBF_GRP_ and FIBF_OTR_
+ * constants). Setting returns 1 on success, 0 on failure. `(safe)`
+ * relates to real
+ * Installer's PRETEND mode, which this interpreter doesn't implement
+ * (nothing is ever pretended), so it's accepted and ignored. */
+STRPTR PrimProtect(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR file;
+	struct SExpr *valExpr = NULL;
+	UWORD i;
+	APTR savedWindowPtr;
+
+	if (call->nchild < 2) {
+		ctx->lastFailed = TRUE;
+		return (STRPTR)"-1";
+	}
+	file = Eval(ctx, call->u.children[1]);
+
+	for (i = 2; i < call->nchild; i++) {
+		struct SExpr *c = call->u.children[i];
+		if (c->type == SX_LIST && c->nchild >= 1 &&
+		    c->u.children[0]->type == SX_SYMBOL &&
+		    StrEqCI(c->u.children[0]->u.text, (STRPTR)"safe"))
+			continue;
+		valExpr = c;
+		break;
+	}
+
+	if (!valExpr) {
+		/* GET form */
+		BPTR lock;
+		LONG prot = -1;
+		SuppressVolumeRequests(&savedWindowPtr);
+		lock = Lock(file, ACCESS_READ);
+		if (lock) {
+			struct FileInfoBlock *fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+			if (fib) {
+				if (Examine(lock, fib))
+					prot = (LONG)fib->fib_Protection;
+				FreeMem(fib, sizeof(struct FileInfoBlock));
+			}
+			UnLock(lock);
+		}
+		RestoreVolumeRequests(savedWindowPtr);
+		if (prot == -1)
+			ctx->lastFailed = TRUE;
+		return FormatNumber(ctx->arena, prot);
+	}
+
+	{
+		STRPTR val = Eval(ctx, valExpr);
+		LONG mask = 0;
+		BOOL numeric;
+		STRPTR p = val;
+
+		if (*p == '-')
+			p++;
+		numeric = (*p != '\0');
+		for (; *p; p++) {
+			if (*p < '0' || *p > '9') {
+				numeric = FALSE;
+				break;
+			}
+		}
+
+		if (numeric) {
+			STRPTR q = val;
+			BOOL neg = FALSE;
+			if (*q == '-') { neg = TRUE; q++; }
+			while (*q)
+				mask = mask * 10 + (*q++ - '0');
+			if (neg)
+				mask = -mask;
+		} else {
+			/* String form: edit relative to the current mask. */
+			BPTR lock;
+			LONG op = 1;      /* 1 = '+', 0 = '-' */
+			LONG who = 0;     /* 0 = owner, 1 = group, 2 = other */
+			SuppressVolumeRequests(&savedWindowPtr);
+			lock = Lock(file, ACCESS_READ);
+			if (lock) {
+				struct FileInfoBlock *fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+				if (fib) {
+					if (Examine(lock, fib))
+						mask = (LONG)fib->fib_Protection;
+					FreeMem(fib, sizeof(struct FileInfoBlock));
+				}
+				UnLock(lock);
+			}
+			RestoreVolumeRequests(savedWindowPtr);
+
+			for (p = val; *p; p++) {
+				char c = *p;
+				LONG bit = -1;
+				if (c == '+') { op = 1; who = 0; continue; }
+				if (c == '-') { op = 0; who = 0; continue; }
+				if (c == 'g' || c == 'G') { who = 1; continue; }
+				if (c == 'o' || c == 'O') { who = 2; continue; }
+				if (c == ' ' || c == '\t') continue;
+
+				if (c == 'h' || c == 'H') bit = 7; /* 'h' bit -- this NDK's dos.h has no name for bit 7 (the guide itself calls its meaning undefined) */
+				else if (c == 's' || c == 'S') bit = FIBB_SCRIPT;
+				else if (c == 'p' || c == 'P') bit = FIBB_PURE;
+				else if (c == 'a' || c == 'A') bit = FIBB_ARCHIVE;
+				if (bit >= 0) {
+					/* hspa: set bit = flag on, owner only */
+					if (op) mask |= (1L << bit); else mask &= ~(1L << bit);
+					continue;
+				}
+
+				if (c == 'r' || c == 'R') bit = FIBB_READ;
+				else if (c == 'w' || c == 'W') bit = FIBB_WRITE;
+				else if (c == 'e' || c == 'E') bit = FIBB_EXECUTE;
+				else if (c == 'd' || c == 'D') bit = FIBB_DELETE;
+				if (bit < 0)
+					continue;
+				if (who == 1)
+					bit = FIBB_GRP_DELETE + (bit - FIBB_DELETE);
+				else if (who == 2)
+					bit = FIBB_OTR_DELETE + (bit - FIBB_DELETE);
+				/* owner rwed: set bit = DENIED; group/other: set = granted */
+				if ((who == 0 && !op) || (who != 0 && op))
+					mask |= (1L << bit);
+				else
+					mask &= ~(1L << bit);
+			}
+		}
+
+		SuppressVolumeRequests(&savedWindowPtr);
+		{
+			BOOL ok = SetProtection(file, (ULONG)mask) ? TRUE : FALSE;
+			RestoreVolumeRequests(savedWindowPtr);
+			if (!ok)
+				ctx->lastFailed = TRUE;
+			return (STRPTR)(ok ? "1" : "0");
+		}
+	}
+}

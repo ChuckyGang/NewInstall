@@ -668,3 +668,95 @@ STRPTR PrimDatabase(struct EvalCtx *ctx, struct SExpr *call)
 		return StrEqCI(result, checkval) ? (STRPTR)"1" : (STRPTR)"0";
 	return result;
 }
+
+/* (patmatch <pattern> <string>) -- per the guide's "f_patmatch" node:
+ * TRUE/FALSE, AmigaDOS pattern semantics. Uses the NoCase variants --
+ * AmigaDOS filename matching is case-insensitive, and the corpus'
+ * dominant idiom is CPU-string checks like PFS3's own `(patmatch
+ * "68000|68010" #cputext)` where case must not matter. A pattern with
+ * no wildcards at all still works (ParsePatternNoCase returns 0, and
+ * the parsed buffer then matches literally). */
+STRPTR PrimPatmatch(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR pat, str, p;
+	char *parsed;
+	ULONG plen = 0;
+
+	if (call->nchild < 3)
+		return (STRPTR)"0";
+	pat = Eval(ctx, call->u.children[1]);
+	str = Eval(ctx, call->u.children[2]);
+
+	for (p = pat; *p; p++)
+		plen++;
+	parsed = ArenaAlloc(ctx->arena, plen * 2 + 2);
+	if (!parsed)
+		return (STRPTR)"0";
+	if (ParsePatternNoCase(pat, (STRPTR)parsed, plen * 2 + 2) < 0)
+		return (STRPTR)"0";
+	return MatchPatternNoCase((STRPTR)parsed, str) ? (STRPTR)"1" : (STRPTR)"0";
+}
+
+/* (symbolval <symbolname>) -- V42.9, per the guide's "f_symbolval"
+ * node: evaluate the name expression, read the variable it names. The
+ * leading-'#' strip matches the lexer's own `#var' normalization --
+ * see PrimSymbolset's NormSymName comment in prim_control.c. */
+STRPTR PrimSymbolval(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR name;
+
+	if (call->nchild < 2)
+		return (STRPTR)"";
+	name = Eval(ctx, call->u.children[1]);
+	if (*name == '#')
+		name++;
+	return EnvGet(ctx->env, name);
+}
+
+/* (getdevice <path>) -- per the guide's "f_getdevice" node: "returns
+ * the name of the device upon which <path> resides. For example,
+ * `c:mount' as a path might return `WB_2.x'." -- i.e. despite the
+ * name, the documented example is the VOLUME name, so that's what this
+ * returns (via the lock's fl_Volume DosList node). pr_WindowPtr is
+ * parked at -1 around the Lock() so a nonexistent volume-ish path can
+ * never pop an insert-volume requester (same mechanism as exists/
+ * getassign -- see PrimExists above). */
+STRPTR PrimGetdevice(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR path;
+	STRPTR result = (STRPTR)"";
+	BPTR lock;
+	struct Process *me;
+	APTR savedWindowPtr;
+
+	if (call->nchild < 2)
+		return (STRPTR)"";
+	path = Eval(ctx, call->u.children[1]);
+
+	me = (struct Process *)FindTask(NULL);
+	savedWindowPtr = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1L;
+
+	lock = Lock(path, ACCESS_READ);
+	if (lock) {
+		struct FileLock *fl = (struct FileLock *)BADDR(lock);
+		if (fl && fl->fl_Volume) {
+			struct DeviceList *dl = (struct DeviceList *)BADDR(fl->fl_Volume);
+			UBYTE *bname = (UBYTE *)BADDR(dl->dl_Name);
+			if (bname) {
+				char *out = ArenaAlloc(ctx->arena, (ULONG)bname[0] + 1);
+				if (out) {
+					ULONG i;
+					for (i = 0; i < bname[0]; i++)
+						out[i] = bname[1 + i];
+					out[i] = '\0';
+					result = (STRPTR)out;
+				}
+			}
+		}
+		UnLock(lock);
+	}
+
+	me->pr_WindowPtr = savedWindowPtr;
+	return result;
+}

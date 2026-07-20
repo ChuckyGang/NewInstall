@@ -1,9 +1,9 @@
 /* Tokenizer for the Installer-language subset this interpreter handles:
- * parens, "string" literals (\" and \n escapes), $var references, #var
- * references (the "which variable" argument to set/etc), decimal
- * numbers, bareword symbols, and ';' line comments. No in-string $var
- * interpolation (a real Installer feature) -- deferred, see prim_fs.c's
- * top comment for the running list of Phase 2 simplifications.
+ * parens, "string"/'string' literals (full documented escape set, see
+ * Installer.guide's "Escape Characters" node), $hex and %binary integer
+ * literals (guide's "Basic Elements" node), #var references (the "which
+ * variable" argument to set/etc), decimal numbers, bareword symbols,
+ * and ';' line comments.
  */
 #include <exec/types.h>
 
@@ -18,6 +18,15 @@ static BOOL IsIdentChar(char c)
 static BOOL IsSymbolChar(char c)
 {
 	return !IsSpace(c) && c != '(' && c != ')' && c != '"' && c != ';' && c != 0;
+}
+static BOOL IsHexDigit(char c)
+{
+	return IsDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+static LONG HexVal(char c)
+{
+	if (IsDigit(c)) return c - '0';
+	return ((c >= 'a') ? (c - 'a') : (c - 'A')) + 10;
 }
 
 VOID LexInit(struct Lexer *lx, STRPTR src)
@@ -59,21 +68,51 @@ BOOL LexNext(struct Lexer *lx, struct Token *out)
 		return TRUE;
 	}
 
-	if (*lx->src == '"') {
+	/* String literals: double- OR single-quoted (both documented in the
+	 * guide's "Basic Elements" node: `"Hello"', `'Hello''). Escape set
+	 * per the guide's "Escape Characters" node: \n \r \t \h (horizontal
+	 * tab, V42.6) \v \b \f \" \' \\ plus \ooo octal and \xXX hex
+	 * (V42.6). Anything else after a backslash stays the literal
+	 * character with the backslash dropped (matching real Installer's
+	 * observed leniency and this lexer's previous behavior). */
+	if (*lx->src == '"' || *lx->src == '\'') {
+		char quote = *lx->src;
 		ULONG i = 0;
 		lx->src++;
-		while (*lx->src && *lx->src != '"') {
+		while (*lx->src && *lx->src != quote) {
 			char c = *lx->src++;
 			if (c == '\\' && *lx->src) {
 				char e = *lx->src++;
 				if (e == 'n') c = '\n';
-				else if (e == 't') c = '\t';
-				else c = e; /* \" \\ and anything else: literal */
+				else if (e == 'r') c = '\r';
+				else if (e == 't' || e == 'h') c = '\t';
+				else if (e == 'v') c = '\v';
+				else if (e == 'b') c = '\b';
+				else if (e == 'f') c = '\f';
+				else if (e == 'x' && IsHexDigit(*lx->src)) {
+					LONG v = 0, nd = 0;
+					while (nd < 2 && IsHexDigit(*lx->src)) {
+						v = v * 16 + HexVal(*lx->src);
+						lx->src++;
+						nd++;
+					}
+					c = (char)v;
+				}
+				else if (e >= '0' && e <= '7') {
+					LONG v = e - '0', nd = 1;
+					while (nd < 3 && *lx->src >= '0' && *lx->src <= '7') {
+						v = v * 8 + (*lx->src - '0');
+						lx->src++;
+						nd++;
+					}
+					c = (char)v;
+				}
+				else c = e; /* \" \' \\ and anything else: literal */
 			}
 			if (i < TOK_TEXT_MAX - 1)
 				out->text[i++] = c;
 		}
-		if (*lx->src != '"') {
+		if (*lx->src != quote) {
 			out->type = TOK_ERROR;
 			return FALSE;
 		}
@@ -81,6 +120,48 @@ BOOL LexNext(struct Lexer *lx, struct Token *out)
 		out->text[i] = '\0';
 		out->type = TOK_STRING;
 		return TRUE;
+	}
+
+	/* `$a000'/`$FB' hex and `%0010010'/`%11' binary integer literals,
+	 * per the guide's "Basic Elements" node. Real Installer has no
+	 * `$var' read syntax at all -- `$' is ONLY the hex prefix -- so a
+	 * `$' followed by a pure run of hex digits is always a number. The
+	 * old TOK_VAR fallback below is kept for a `$' followed by
+	 * anything non-hex (this interpreter's own historical extension;
+	 * no real corpus script uses it, confirmed via survey). `%'
+	 * followed by a pure run of 0/1 is a binary literal; any other
+	 * `%...' falls through to the bareword-symbol branch unchanged. */
+	if (*lx->src == '$' && IsHexDigit(lx->src[1])) {
+		STRPTR p = lx->src + 1;
+		while (IsHexDigit(*p))
+			p++;
+		if (!IsSymbolChar(*p)) {
+			LONG n = 0;
+			lx->src++;
+			while (IsHexDigit(*lx->src)) {
+				n = n * 16 + HexVal(*lx->src);
+				lx->src++;
+			}
+			out->number = n;
+			out->type = TOK_NUMBER;
+			return TRUE;
+		}
+	}
+	if (*lx->src == '%' && (lx->src[1] == '0' || lx->src[1] == '1')) {
+		STRPTR p = lx->src + 1;
+		while (*p == '0' || *p == '1')
+			p++;
+		if (!IsSymbolChar(*p)) {
+			LONG n = 0;
+			lx->src++;
+			while (*lx->src == '0' || *lx->src == '1') {
+				n = n * 2 + (*lx->src - '0');
+				lx->src++;
+			}
+			out->number = n;
+			out->type = TOK_NUMBER;
+			return TRUE;
+		}
 	}
 
 	if (*lx->src == '$' || *lx->src == '#') {

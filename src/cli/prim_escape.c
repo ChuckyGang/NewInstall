@@ -51,13 +51,30 @@
  * case -- risking a double-Close() (UB, can corrupt the DOS filehandle
  * table) is worse than leaking one NIL: handle per run/execute/rexx
  * call for the rest of this process's life. */
-static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd)
+/* useExecuteDir: per the guide's "Pre-Defined Variables" node,
+ * "@execute-dir -- If this variable is set to a valid path, then the
+ * Installer will change directory to it whenever a `run' or `execute'
+ * statement is performed." Documented for run/execute only, so rexx
+ * passes FALSE. Implemented by temporarily re-pointing THIS process's
+ * current directory around the call -- SystemTagList's child inherits
+ * the caller's current dir by default -- and always restoring after. */
+static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd, BOOL useExecuteDir)
 {
 	BPTR nilIn;
 	LONG rc;
 	struct TagItem tags[3];
+	BPTR dirLock = 0, oldDir = 0;
 
 	NI_MarkIncompleteTracking(ctx->session, cmd);
+
+	if (useExecuteDir) {
+		STRPTR xdir = EnvGet(ctx->env, (STRPTR)"@execute-dir");
+		if (xdir && xdir[0]) {
+			dirLock = Lock(xdir, ACCESS_READ);
+			if (dirLock)
+				oldDir = CurrentDir(dirLock);
+		}
+	}
 
 	nilIn = Open((STRPTR)"NIL:", MODE_OLDFILE);
 
@@ -66,6 +83,16 @@ static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd)
 	tags[2].ti_Tag = TAG_DONE;   tags[2].ti_Data = 0;
 
 	rc = SystemTagList(cmd, tags);
+
+	/* Per the guide's "@ioerr" note: "Starting with Installer V42,
+	 * this variable is also set by the run, execute, and rexx
+	 * statements." */
+	EnvSet(ctx->env, (STRPTR)"@ioerr", FormatNumber(ctx->arena, IoErr()));
+
+	if (dirLock) {
+		CurrentDir(oldDir);
+		UnLock(dirLock);
+	}
 
 	ctx->lastFailed = (rc != 0);
 	return FormatNumber(ctx->arena, rc);
@@ -77,7 +104,7 @@ STRPTR PrimExecute(struct EvalCtx *ctx, struct SExpr *call)
 		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
-	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]));
+	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]), TRUE);
 }
 
 STRPTR PrimRun(struct EvalCtx *ctx, struct SExpr *call)
@@ -86,7 +113,7 @@ STRPTR PrimRun(struct EvalCtx *ctx, struct SExpr *call)
 		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
-	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]));
+	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]), TRUE);
 }
 
 STRPTR PrimRexx(struct EvalCtx *ctx, struct SExpr *call)
@@ -112,5 +139,5 @@ STRPTR PrimRexx(struct EvalCtx *ctx, struct SExpr *call)
 		cmd[pos++] = *p++;
 	cmd[pos] = '\0';
 
-	return RunCommandLine(ctx, (STRPTR)cmd);
+	return RunCommandLine(ctx, (STRPTR)cmd, FALSE);
 }

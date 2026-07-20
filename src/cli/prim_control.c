@@ -221,19 +221,99 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
  * real-world case) or SX_VARREF (this project's lexer still tokenizes a
  * leading `#` as VARREF, harmlessly -- both name the same kind of
  * variable, see eval.c's Eval() SX_SYMBOL/SX_VARREF case). */
+/* Per the guide's "s_set" node: `(set <varname> <value> [<varname2>
+ * <value2> ...])` -- MULTIPLE name/value pairs in one call, returning
+ * the value of the LAST assignment. The single-pair form is just the
+ * degenerate case. Real scripts use the multi-pair form routinely
+ * (AHI, DeluxePaint V, AmiTCP, DiskSalv4's MakeBoot -- confirmed via
+ * corpus survey); the previous implementation silently dropped every
+ * pair after the first. */
 STRPTR PrimSet(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR varName;
-	STRPTR value;
+	STRPTR value = (STRPTR)"";
+	UWORD i;
 
-	if (call->nchild < 3 ||
-	    (call->u.children[1]->type != SX_SYMBOL && call->u.children[1]->type != SX_VARREF))
-		return (STRPTR)"";
-
-	varName = call->u.children[1]->u.text;
-	value = Eval(ctx, call->u.children[2]);
-	EnvSet(ctx->env, varName, value);
+	for (i = 1; i + 1 < call->nchild; i += 2) {
+		if (call->u.children[i]->type != SX_SYMBOL && call->u.children[i]->type != SX_VARREF)
+			break;
+		value = Eval(ctx, call->u.children[i + 1]);
+		EnvSet(ctx->env, call->u.children[i]->u.text, value);
+	}
 	return value;
+}
+
+/* The lexer strips the leading `#' off a `#var' token, so a variable
+ * named dynamically -- via symbolset/symbolval's evaluated name string,
+ * e.g. `(symbolset "#lang0" ...)` -- must be normalized the same way,
+ * or the stored name ("#lang0") and a later literal `#lang0` read
+ * (looked up as "lang0") would silently never match. `@' names are NOT
+ * stripped (the lexer keeps those intact in bareword symbols). */
+static STRPTR NormSymName(STRPTR s)
+{
+	return (*s == '#') ? s + 1 : s;
+}
+
+/* (symbolset <symbolname> <value> [...]) -- V42.9, per the guide's
+ * "s_symbolset" node: like `set', but each NAME is itself an evaluated
+ * expression (dynamic variable names, e.g. building "#lang0"/"#lang1"
+ * in a loop). Returns the last assignment's value. */
+STRPTR PrimSymbolset(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR value = (STRPTR)"";
+	UWORD i;
+
+	for (i = 1; i + 1 < call->nchild; i += 2) {
+		STRPTR name = Eval(ctx, call->u.children[i]);
+		value = Eval(ctx, call->u.children[i + 1]);
+		if (*name)
+			EnvSet(ctx->env, NormSymName(name), value);
+	}
+	return value;
+}
+
+/* (user <user-level>) -- per the guide's "ds_user" node: change the
+ * user level of the current installation (a debugging statement, but
+ * real shipped scripts use it too -- PFS3's own `(user 1)`/`(user
+ * #tmp)`, SimpleFTP's `(user 2)`; 31 corpus scripts total). Accepts
+ * the numeric 0/1/2 form or the novice/average/expert words; returns
+ * the (new) current level. */
+STRPTR PrimUser(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR arg;
+	LONG level = -1;
+
+	if (call->nchild < 2)
+		return EnvGet(ctx->env, (STRPTR)"@user-level");
+
+	arg = Eval(ctx, call->u.children[1]);
+	if (arg[0] >= '0' && arg[0] <= '2' && !arg[1])
+		level = arg[0] - '0';
+	else if ((arg[0] == 'n' || arg[0] == 'N'))
+		level = 0;
+	else if ((arg[0] == 'a' || arg[0] == 'A'))
+		level = 1;
+	else if ((arg[0] == 'e' || arg[0] == 'E'))
+		level = 2;
+
+	if (level >= 0)
+		EnvSet(ctx->env, (STRPTR)"@user-level", FormatNumber(ctx->arena, level));
+	return EnvGet(ctx->env, (STRPTR)"@user-level");
+}
+
+/* Installer V44 (OS3.5/3.9-era) cosmetic primitives -- showmedia/
+ * closemedia (picture/sound panes in the install window), effect
+ * (startup-screen gradient), trace/retrace (script debugging).
+ * Registered as deliberate silent no-ops: they only affect
+ * presentation, and the alternative -- "Unknown primitive" printed
+ * once per call -- turns e.g. a BoingBag install (which calls effect/
+ * showmedia dozens of times) into noise that buries real warnings.
+ * NOT stubbed: V44 primitives whose RESULT scripts branch on
+ * (querydisplay, openwbobject) -- a wrong "" there would silently
+ * change install behavior, so those still report themselves loudly. */
+STRPTR PrimV44Noop(struct EvalCtx *ctx, struct SExpr *call)
+{
+	(void)ctx; (void)call;
+	return (STRPTR)"";
 }
 
 STRPTR PrimIf(struct EvalCtx *ctx, struct SExpr *call)

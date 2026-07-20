@@ -17,6 +17,7 @@ extern STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimRename(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimDelete(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimProtect(struct EvalCtx *ctx, struct SExpr *call);
 
 /* prim_control.c */
 extern STRPTR PrimComplete(struct EvalCtx *ctx, struct SExpr *call);
@@ -34,6 +35,9 @@ extern STRPTR PrimWorking(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimWelcome(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimDebug(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimTranscript(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimSymbolset(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimUser(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimV44Noop(struct EvalCtx *ctx, struct SExpr *call);
 
 /* prim_query.c */
 extern STRPTR PrimCat(struct EvalCtx *ctx, struct SExpr *call);
@@ -54,6 +58,9 @@ extern STRPTR PrimSelect(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimDatabase(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimStrlen(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimSubstr(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimPatmatch(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimSymbolval(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimGetdevice(struct EvalCtx *ctx, struct SExpr *call);
 
 /* prim_ask.c */
 extern STRPTR PrimAskfile(struct EvalCtx *ctx, struct SExpr *call);
@@ -147,6 +154,18 @@ static struct PrimDef PrimTable[] = {
 	{ (STRPTR)"database",     PrimDatabase },
 	{ (STRPTR)"strlen",       PrimStrlen },
 	{ (STRPTR)"substr",       PrimSubstr },
+	{ (STRPTR)"patmatch",     PrimPatmatch },
+	{ (STRPTR)"symbolset",    PrimSymbolset },
+	{ (STRPTR)"symbolval",    PrimSymbolval },
+	{ (STRPTR)"getdevice",    PrimGetdevice },
+	{ (STRPTR)"protect",      PrimProtect },
+	{ (STRPTR)"user",         PrimUser },
+	/* Installer V44 cosmetic no-ops -- see PrimV44Noop's comment. */
+	{ (STRPTR)"showmedia",    PrimV44Noop },
+	{ (STRPTR)"closemedia",   PrimV44Noop },
+	{ (STRPTR)"effect",       PrimV44Noop },
+	{ (STRPTR)"trace",        PrimV44Noop },
+	{ (STRPTR)"retrace",      PrimV44Noop },
 	{ (STRPTR)"askfile",      PrimAskfile },
 	{ (STRPTR)"askdir",       PrimAskdir },
 	{ (STRPTR)"askstring",    PrimAskstring },
@@ -425,6 +444,12 @@ STRPTR Eval(struct EvalCtx *ctx, struct SExpr *expr)
 BOOL IsTruthy(STRPTR s)
 {
 	if (StrEq(s, (STRPTR)"TRUE"))
+		return TRUE;
+	/* Negative numbers are nonzero, i.e. TRUE -- the previous
+	 * digits-only check silently made every "-1"-style value FALSE
+	 * (e.g. foreach's @each-type is negative for files, and protect's
+	 * documented get-failure result is -1). */
+	if (s[0] == '-' && s[1] >= '1' && s[1] <= '9')
 		return TRUE;
 	if (s[0] >= '0' && s[0] <= '9') {
 		while (*s) {
