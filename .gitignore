@@ -1,3 +1,9 @@
 obj/
 out/
 *.uaem
+# Real AmigaOS system files (frozen WB3.1 baseline snapshot + test disk
+# images) -- proprietary Commodore/Amiga Technologies binaries, not
+# this project's own code. Needed locally for `make test-boot`, never
+# committed/published. Matches DiskPart's own test/*.hdf exclusion.
+baseline/
+test/*.hdf
