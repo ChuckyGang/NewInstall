@@ -118,9 +118,28 @@ STRPTR PrimExit(struct EvalCtx *ctx, struct SExpr *call)
 	return (STRPTR)"";
 }
 
+/* Per the guide's "cs_abort" node: "(abort <string> <string> ...)" --
+ * multiple message arguments to concatenate, same as exit/message.
+ * Previously only children[1] (the first line) printed, silently
+ * dropping the rest -- found live via Miami's own
+ * `(abort "Before you can install Miami you first need to\n"
+ * "download and unpack..." ...)`, which showed only its first line. */
 STRPTR PrimAbort(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR msg = (call->nchild >= 2) ? Eval(ctx, call->u.children[1]) : (STRPTR)"aborted";
+	char *buf = ArenaAlloc(ctx->arena, 2048);
+	ULONG pos = 0;
+	UWORD i;
+	STRPTR msg;
+
+	for (i = 1; buf && i < call->nchild; i++) {
+		STRPTR s = Eval(ctx, call->u.children[i]);
+		while (*s && pos < 2047)
+			buf[pos++] = *s++;
+	}
+	if (buf)
+		buf[pos] = '\0';
+	msg = (buf && pos) ? (STRPTR)buf : (STRPTR)"aborted";
+
 	Printf("Install aborted: %s\n", (ULONG)msg);
 	ctx->done = TRUE;
 	ctx->success = FALSE;

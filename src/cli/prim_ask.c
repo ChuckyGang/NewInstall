@@ -362,6 +362,17 @@ BOOL VolumeExists(STRPTR path)
 		}
 	}
 
+	/* FindDosEntry() matches against dol_Name, which is stored WITHOUT
+	 * the trailing ':' ("DH0", not "DH0:") -- passing the colon meant
+	 * this walk never matched ANY entry, ever. This is the real,
+	 * finally-pinned-down reason the LIBS: lookup "came back not-found
+	 * for reasons not fully pinned down" (see the wellKnown comment
+	 * above) -- and it made every device/volume outside that hardcoded
+	 * list (a real "DH0:Prefs" install destination, caught live during
+	 * the AHI test) fail with a false "volume not mounted". The
+	 * wellKnown fast-path above stays: SYS:/RAM: are genuinely not
+	 * DosList entries. */
+	name[i - 1] = '\0'; /* strip the ':' for FindDosEntry */
 	dl = LockDosList(ldFlags | LDF_READ);
 	entry = FindDosEntry(dl, (STRPTR)name, ldFlags);
 	found = entry != NULL;

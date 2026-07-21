@@ -679,8 +679,8 @@ STRPTR PrimDatabase(struct EvalCtx *ctx, struct SExpr *call)
 STRPTR PrimPatmatch(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR pat, str, p;
-	char *parsed;
-	ULONG plen = 0;
+	char *wrapped, *parsed;
+	ULONG plen = 0, i;
 
 	if (call->nchild < 3)
 		return (STRPTR)"0";
@@ -689,10 +689,27 @@ STRPTR PrimPatmatch(struct EvalCtx *ctx, struct SExpr *call)
 
 	for (p = pat; *p; p++)
 		plen++;
-	parsed = ArenaAlloc(ctx->arena, plen * 2 + 2);
-	if (!parsed)
+
+	/* Wrap the whole pattern in parentheses before parsing: AmigaDOS
+	 * alternation is only valid INSIDE parens -- a bare top-level
+	 * "68020|68030" (PFS3's real CPU check; AHI and MakeCD do the same)
+	 * parses with the '|' as a literal character and can then never
+	 * match. Real Installer's patmatch clearly accepts the bare form
+	 * (these shipped scripts depend on it), and "(<pattern>)" is
+	 * semantically identical to "<pattern>" for every already-valid
+	 * pattern, so wrapping unconditionally is safe. Caught live via
+	 * PFS3 installing "PFS3ds" (no CPU suffix) on a 68020. */
+	wrapped = ArenaAlloc(ctx->arena, plen + 3);
+	parsed = ArenaAlloc(ctx->arena, (plen + 2) * 2 + 2);
+	if (!wrapped || !parsed)
 		return (STRPTR)"0";
-	if (ParsePatternNoCase(pat, (STRPTR)parsed, plen * 2 + 2) < 0)
+	wrapped[0] = '(';
+	for (i = 0; i < plen; i++)
+		wrapped[1 + i] = pat[i];
+	wrapped[1 + plen] = ')';
+	wrapped[2 + plen] = '\0';
+
+	if (ParsePatternNoCase((STRPTR)wrapped, (STRPTR)parsed, (plen + 2) * 2 + 2) < 0)
 		return (STRPTR)"0";
 	return MatchPatternNoCase((STRPTR)parsed, str) ? (STRPTR)"1" : (STRPTR)"0";
 }

@@ -76,9 +76,25 @@ static BOOL StrEqCI(STRPTR a, STRPTR b)
 static VOID MaybeNoteNoSubfolder(struct EvalCtx *ctx, STRPTR destDir)
 {
 	struct Library *IntuitionBase;
+	char *remember;
+	STRPTR s;
+	ULONG i;
 
 	if (!ctx->lastAskDirResult || !StrEqCI(ctx->lastAskDirResult, destDir))
 		return;
+
+	/* Only ONCE per destination: a real install copies many files into
+	 * the same picked directory, and a blocking Continue popup on every
+	 * one is unusable (found live via YAM). */
+	if (ctx->notedNoSubfolderDest && StrEqCI(ctx->notedNoSubfolderDest, destDir))
+		return;
+	remember = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	if (remember) {
+		for (i = 0, s = destDir; *s && i < NI_MAX_PATH - 1; i++)
+			remember[i] = *s++;
+		remember[i] = '\0';
+		ctx->notedNoSubfolderDest = (STRPTR)remember;
+	}
 
 	Printf("Note: this places files directly into %s -- no new subdirectory created.\n", (ULONG)destDir);
 
@@ -320,14 +336,40 @@ static VOID MaybeCreateDrawerIcon(struct EvalCtx *ctx, STRPTR path)
 	}
 }
 
+/* Copy src into dst dropping any trailing '/' -- real scripts
+ * legitimately build directory paths WITH a trailing slash (AHI's own
+ * `(set #pi_drvpath (tackon #devspath "AHI/"))`, caught live when its
+ * driver drawers were never created), and real Installer accepts them,
+ * but CreateDir() does not -- and recording the slashed form would
+ * also break uninstall's DeleteFile() later. Deliberately a COPY, not
+ * in-place: the evaluated path may point straight into the variable
+ * table, and stripping there would corrupt the script's own variable
+ * value (AHI reuses #pi_drvpath's trailing slash in a later `cat`). */
+static VOID StripTrailingSlash(char *dst, STRPTR src, ULONG dstSize)
+{
+	ULONG len = 0;
+	while (src[len] && len < dstSize - 1) {
+		dst[len] = src[len];
+		len++;
+	}
+	dst[len] = '\0';
+	while (len > 0 && dst[len - 1] == '/')
+		dst[--len] = '\0';
+}
+
 STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR path;
+	char *norm;
 	BPTR lock;
 
 	if (call->nchild < 2)
 		return (STRPTR)"";
-	path = Eval(ctx, call->u.children[1]);
+	norm = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	if (!norm)
+		return (STRPTR)"";
+	StripTrailingSlash(norm, Eval(ctx, call->u.children[1]), NI_MAX_PATH);
+	path = (STRPTR)norm;
 
 	lock = CreateDirNoReq(path);
 	if (lock)
@@ -370,12 +412,19 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
 {
 	STRPTR leaf = newname ? newname : FilePart(src);
 	char *out = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	char normDir[NI_MAX_PATH];
 	ULONG pos = 0;
 	STRPTR p;
 	BPTR lock;
 
 	if (!out)
 		return destDir;
+
+	/* Same trailing-slash normalization as PrimMakedir (see
+	 * StripTrailingSlash) -- a slashed dest here broke the auto-create
+	 * AND recorded the slashed form for uninstall. */
+	StripTrailingSlash(normDir, destDir, NI_MAX_PATH);
+	destDir = (STRPTR)normDir;
 
 	lock = CreateDirNoReq(destDir); /* harmless no-op (fails, ignored) if it already exists */
 	if (lock) {

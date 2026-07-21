@@ -216,6 +216,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ctx.onErrorExpr = NULL;
 	ctx.nprocs = 0;
 	ctx.lastAskDirResult = NULL;
+	ctx.notedNoSubfolderDest = NULL;
 	ctx.exitMessage = NULL;
 	ctx.exitQuiet = FALSE;
 

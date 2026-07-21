@@ -51,6 +51,14 @@ struct EvalCtx {
 	 * call. */
 	STRPTR lastAskDirResult;
 
+	/* The destination MaybeNoteNoSubfolder (prim_fs.c) has ALREADY
+	 * shown its one-time "files land directly here" popup for. A real
+	 * install (YAM) copies dozens of files into that same picked
+	 * directory, and the note was firing a blocking Continue popup on
+	 * every single one -- unusable. Show it once per destination
+	 * instead. NULL until the first note is shown. */
+	STRPTR notedNoSubfolderDest;
+
 	/* Set by PrimExit (see prim_control.c) for runscript.c to act on
 	 * after the eval loop ends. Real Installer.guide's "cs_exit" node:
 	 * "(exit <string> <string> ... (quiet)) ... If strings are

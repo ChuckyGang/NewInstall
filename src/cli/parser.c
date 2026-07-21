@@ -6,39 +6,31 @@
 
 #include "parser.h"
 
-/* Both raised substantially (24/128 -> 512/512) after a real script
- * (RTGMaster's Install_RTGMaster) silently broke: its whole
- * copy-files-to-destination procedure is one `(procedure name stmt1
- * stmt2 ...)` list with 100+ direct statement children (procedure
- * bodies don't need the extra-paren "block" wrapping if/then-else
- * does, so they're just one big flat child list) -- far more than the
- * original "generous enough" 24 assumed. The silent-drop-past-the-cap
- * behavior below made this look exactly like the script finishing
- * successfully early (a truncated procedure just runs fewer
- * statements, no error), which is genuinely dangerous for an install
- * tool -- now also sets p->error so runscript.c's existing "script has
- * a syntax error" warning fires instead of silently under-running.
+/* Child collection strategy -- third iteration, both predecessors
+ * failed against real scripts, so the history matters:
  *
- * IMPORTANT: `temp[MAX_LIST_CHILDREN]` in ParseList used to be a plain
- * C-stack local (512 pointers = 2048 bytes) -- harmless-looking until
- * you notice ParseList and ParseExpr are MUTUALLY RECURSIVE for nested
- * parens, so every level of s-expression nesting cost another 2048
- * bytes of real C stack. A real MUI install script's version-detection
- * logic is ~18 levels of `(if cond then (if cond2 then2 (if ...)))`,
- * each one an independent ParseList call -- confirmed live via a
- * CPU Address Error crash (68000 exception vector 3) landing squarely
- * inside ParseProgram (between two temporary checkpoint prints
- * bracketing exactly that call), the classic signature of a stack
- * overflow scribbling into adjacent memory and producing a misaligned
- * access. Even this project's dedicated 64KB worker stack
- * (NI_WORKER_STACKSIZE, main.c) isn't safe against O(nesting-depth) x
- * 2KB once you add whatever the call chain above ParseProgram already
- * used. Fixed by moving `temp[]` off the C stack into the arena (see
- * ParseList/ParseProgram below) -- now each recursion level costs only
- * a few bytes of real stack (locals + return address), regardless of
- * MAX_LIST_CHILDREN's size. */
-#define MAX_LIST_CHILDREN 512
-#define MAX_PROGRAM_STATEMENTS 512
+ * 1. `struct SExpr *temp[N]` as a C-STACK local: ParseList/ParseExpr
+ *    are mutually recursive per nesting level, so a real MUI script's
+ *    ~18-deep if-nesting overflowed the 64KB worker stack (confirmed
+ *    live via a 68000 Address Error landing inside ParseProgram).
+ * 2. The same fixed 2048-byte temp moved into the ARENA: fixed the
+ *    stack overflow but silently changed its lifetime from
+ *    per-recursion-level (freed on return) to per-list-call (arena
+ *    never frees) -- parsing AHI's 79KB/3400-list script then consumed
+ *    7.7MB of arena and OOM'd the whole install ("script has a syntax
+ *    error" + "Cannot allocate environment", both really allocation
+ *    failures). Measured on the host harness, not guessed.
+ * 3. Now: children accumulate as an arena LINKED LIST (one small node
+ *    per child), copied into an exact-size array once the list closes.
+ *    ~12 bytes of arena per child, a few bytes of stack per recursion
+ *    level -- safe on both axes, and no arbitrary child-count cap at
+ *    all (the old caps only existed to size the fixed temp; their
+ *    silent-truncation danger is documented in git history). */
+
+struct ChildNode {
+	struct ChildNode *next;
+	struct SExpr *expr;
+};
 
 static char *CopyText(struct Arena *arena, STRPTR src)
 {
@@ -71,19 +63,10 @@ static struct SExpr *ParseExpr(struct Parser *p);
 
 static struct SExpr *ParseList(struct Parser *p)
 {
-	/* Arena-allocated, not a C-stack local -- see this file's top
-	 * comment on MAX_LIST_CHILDREN: ParseList/ParseExpr recurse for
-	 * every level of paren nesting, so a stack-resident array here
-	 * multiplies by nesting depth. This costs some arena memory per
-	 * recursion level (never individually freed, same as every other
-	 * arena allocation), which is a trivial tradeoff against a real
-	 * stack overflow. */
-	struct SExpr **temp = ArenaAlloc(p->arena, sizeof(struct SExpr *) * MAX_LIST_CHILDREN);
+	struct ChildNode *head = NULL, *tail = NULL, *cn;
 	struct SExpr *node;
-	UWORD n = 0, i;
-
-	if (!temp)
-		return NULL;
+	ULONG n = 0;
+	UWORD i;
 
 	Advance(p); /* consume '(' */
 
@@ -91,20 +74,22 @@ static struct SExpr *ParseList(struct Parser *p)
 		struct SExpr *child = ParseExpr(p);
 		if (!child)
 			break;
-		if (n < MAX_LIST_CHILDREN) {
-			temp[n++] = child;
-		} else {
-			/* Past the (already generous) cap -- flag loudly rather
-			 * than silently truncate. A silently-truncated procedure
-			 * body just runs fewer statements with no error, which
-			 * looks exactly like a script finishing successfully
-			 * early -- confirmed the hard way against a real script. */
+		cn = ArenaAlloc(p->arena, sizeof(struct ChildNode));
+		if (!cn) {
 			p->error = TRUE;
-			break;
+			return NULL;
 		}
+		cn->next = NULL;
+		cn->expr = child;
+		if (tail)
+			tail->next = cn;
+		else
+			head = cn;
+		tail = cn;
+		n++;
 	}
 
-	if (p->current.type != TOK_RPAREN) {
+	if (p->current.type != TOK_RPAREN || n > 0xFFFF) {
 		p->error = TRUE;
 		return NULL;
 	}
@@ -114,10 +99,14 @@ static struct SExpr *ParseList(struct Parser *p)
 	if (!node)
 		return NULL;
 	node->type = SX_LIST;
-	node->nchild = n;
+	node->nchild = (UWORD)n;
 	node->u.children = ArenaAlloc(p->arena, sizeof(struct SExpr *) * (n ? n : 1));
-	for (i = 0; i < n; i++)
-		node->u.children[i] = temp[i];
+	if (!node->u.children) {
+		p->error = TRUE;
+		return NULL;
+	}
+	for (i = 0, cn = head; cn; cn = cn->next, i++)
+		node->u.children[i] = cn->expr;
 	return node;
 }
 
@@ -177,19 +166,12 @@ static struct SExpr *ParseExpr(struct Parser *p)
 
 struct SExpr **ParseProgram(struct Parser *p, UWORD *countOut)
 {
-	/* Arena-allocated for the same reason as ParseList's temp -- see
-	 * this file's top comment. Only one ParseProgram call ever exists
-	 * (it's not recursive), so this one specifically wasn't a stack
-	 * risk by itself, but keeping both scratch buffers in the same
-	 * place avoids a footgun if that ever changes. */
-	struct SExpr **temp = ArenaAlloc(p->arena, sizeof(struct SExpr *) * MAX_PROGRAM_STATEMENTS);
+	/* Same linked-list collection as ParseList -- see this file's top
+	 * comment. */
+	struct ChildNode *head = NULL, *tail = NULL, *cn;
 	struct SExpr **result;
-	UWORD n = 0, i;
-
-	if (!temp) {
-		*countOut = 0;
-		return NULL;
-	}
+	ULONG n = 0;
+	UWORD i;
 
 	Advance(p); /* prime the first token */
 
@@ -197,17 +179,32 @@ struct SExpr **ParseProgram(struct Parser *p, UWORD *countOut)
 		struct SExpr *stmt = ParseExpr(p);
 		if (!stmt)
 			break;
-		if (n < MAX_PROGRAM_STATEMENTS) {
-			temp[n++] = stmt;
-		} else {
-			p->error = TRUE; /* see ParseList's comment on the same tradeoff */
+		cn = ArenaAlloc(p->arena, sizeof(struct ChildNode));
+		if (!cn) {
+			p->error = TRUE;
 			break;
 		}
+		cn->next = NULL;
+		cn->expr = stmt;
+		if (tail)
+			tail->next = cn;
+		else
+			head = cn;
+		tail = cn;
+		n++;
 	}
 
-	*countOut = n;
+	if (n > 0xFFFF) {
+		p->error = TRUE;
+		n = 0xFFFF;
+	}
+	*countOut = (UWORD)n;
 	result = ArenaAlloc(p->arena, sizeof(struct SExpr *) * (n ? n : 1));
-	for (i = 0; i < n; i++)
-		result[i] = temp[i];
+	if (!result) {
+		*countOut = 0;
+		return NULL;
+	}
+	for (i = 0, cn = head; cn && i < (UWORD)n; cn = cn->next, i++)
+		result[i] = cn->expr;
 	return result;
 }

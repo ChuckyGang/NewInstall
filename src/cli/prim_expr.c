@@ -123,27 +123,76 @@ STRPTR PrimDiv(struct EvalCtx *ctx, struct SExpr *call)
 	return FormatNumber(ctx->arena, b ? a / b : 0);
 }
 
+/* AND/OR/XOR and BITAND/BITOR/BITXOR are all VARIADIC in real
+ * Installer, even though the guide's own syntax lines show only two
+ * operands -- caught live via AHI's `(bitor #default #system #prefs
+ * #audio #userdoc)` (5 args): the old exactly-2-args implementation
+ * silently dropped everything past the second, so the askoptions
+ * default mask pre-checked ONLY "System files" instead of all four
+ * parts (visible directly in the checkbox window). Fold left across
+ * every argument instead; the 2-arg case is unchanged. */
 STRPTR PrimAnd(struct EvalCtx *ctx, struct SExpr *call)
-{ return (STRPTR)((IsTruthy(EvalArg(ctx, call, 1)) && IsTruthy(EvalArg(ctx, call, 2))) ? "1" : "0"); }
+{
+	UWORD i;
+	if (call->nchild < 2)
+		return (STRPTR)"0";
+	for (i = 1; i < call->nchild; i++)
+		if (!IsTruthy(Eval(ctx, call->u.children[i])))
+			return (STRPTR)"0";
+	return (STRPTR)"1";
+}
 
 STRPTR PrimOr(struct EvalCtx *ctx, struct SExpr *call)
-{ return (STRPTR)((IsTruthy(EvalArg(ctx, call, 1)) || IsTruthy(EvalArg(ctx, call, 2))) ? "1" : "0"); }
+{
+	UWORD i;
+	for (i = 1; i < call->nchild; i++)
+		if (IsTruthy(Eval(ctx, call->u.children[i])))
+			return (STRPTR)"1";
+	return (STRPTR)"0";
+}
 
 STRPTR PrimXor(struct EvalCtx *ctx, struct SExpr *call)
-{ return (STRPTR)((IsTruthy(EvalArg(ctx, call, 1)) != IsTruthy(EvalArg(ctx, call, 2))) ? "1" : "0"); }
+{
+	UWORD i;
+	BOOL acc = FALSE;
+	for (i = 1; i < call->nchild; i++)
+		acc = (acc != IsTruthy(Eval(ctx, call->u.children[i])));
+	return (STRPTR)(acc ? "1" : "0");
+}
 
 /* (NOT <expression>) -- single arg per the guide. */
 STRPTR PrimNot(struct EvalCtx *ctx, struct SExpr *call)
 { return (STRPTR)(!IsTruthy(EvalArg(ctx, call, 1)) ? "1" : "0"); }
 
 STRPTR PrimBitand(struct EvalCtx *ctx, struct SExpr *call)
-{ return FormatNumber(ctx->arena, ParseNum(EvalArg(ctx, call, 1)) & ParseNum(EvalArg(ctx, call, 2))); }
+{
+	LONG acc;
+	UWORD i;
+	if (call->nchild < 2)
+		return (STRPTR)"0";
+	acc = ParseNum(Eval(ctx, call->u.children[1]));
+	for (i = 2; i < call->nchild; i++)
+		acc &= ParseNum(Eval(ctx, call->u.children[i]));
+	return FormatNumber(ctx->arena, acc);
+}
 
 STRPTR PrimBitor(struct EvalCtx *ctx, struct SExpr *call)
-{ return FormatNumber(ctx->arena, ParseNum(EvalArg(ctx, call, 1)) | ParseNum(EvalArg(ctx, call, 2))); }
+{
+	LONG acc = 0;
+	UWORD i;
+	for (i = 1; i < call->nchild; i++)
+		acc |= ParseNum(Eval(ctx, call->u.children[i]));
+	return FormatNumber(ctx->arena, acc);
+}
 
 STRPTR PrimBitxor(struct EvalCtx *ctx, struct SExpr *call)
-{ return FormatNumber(ctx->arena, ParseNum(EvalArg(ctx, call, 1)) ^ ParseNum(EvalArg(ctx, call, 2))); }
+{
+	LONG acc = 0;
+	UWORD i;
+	for (i = 1; i < call->nchild; i++)
+		acc ^= ParseNum(Eval(ctx, call->u.children[i]));
+	return FormatNumber(ctx->arena, acc);
+}
 
 /* (BITNOT <expression>) -- single arg per the guide. */
 STRPTR PrimBitnot(struct EvalCtx *ctx, struct SExpr *call)
