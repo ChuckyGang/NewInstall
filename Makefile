@@ -83,7 +83,7 @@ TESTDISK ?= /home/john/Amiberry/HardDrives/WB31-NI-Test
 
 deploy: $(library) $(program)
 	cp $(library) $(TESTDISK)/Libs/NewInstall.library
-	cp $(program) $(TESTDISK)/C/Installer
+	cp $(program) $(TESTDISK)/C/installer   # lower-case: the name the base tree already has
 	@echo "deployed to $(TESTDISK) - reboot Amiberry if the library changed"
 
 testdisk-reset:
