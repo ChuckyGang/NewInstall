@@ -196,6 +196,26 @@ def main():
             errs.append("aborted record still listed after UNINSTALL")
         results.append(("UNINSTALL of a kept aborted record", errs, [], ul))
 
+    # directory argument: installer given a DIRECTORY finds the install script
+    # inside it (extensionless + looks-like-a-script), skipping decoys.
+    if True:
+        d = os.path.join(SYS, "arc")
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "ReadMe"), "w").write("just a readme, no extension\n")
+        open(os.path.join(d, "notes.txt"), "w").write("(has extension, ignore)\n")
+        with open(os.path.join(d, "Installer433"), "wb") as x:
+            x.write(b"\x00\x00\x03\xf3rest of an executable")   # AmigaDOS binary
+        open(os.path.join(d, "Setup-Thing"), "w").write("; setup\n(makedir \"SYS:ArcDir\")\n(complete)\n")
+        errs = []
+        rc, out = run(["sys:arc"])
+        if not any("Using install script:" in l and "Setup-Thing" in l for l in out):
+            errs.append("did not pick Setup-Thing: " + " | ".join(out[-4:]))
+        rc, ll = run(["LIST"])
+        if not any(l.split()[0] == "arc" for l in ll if l.strip() and l[0] not in " N"):
+            errs.append("package 'arc' not installed from the directory")
+        run(["UNINSTALL", "arc"])
+        results.append(("directory argument -> install script", errs, [], out))
+
     # package cycle
     rc, lines = run(["LIST"])
     names = pkg_names(lines)

@@ -219,6 +219,162 @@ static void CheckIncompleteInstalls(void)
 	NewInstallBase = NULL;
 }
 
+
+static BOOL NameHasDot(STRPTR n)
+{
+	while (*n) if (*n++ == '.') return TRUE;
+	return FALSE;
+}
+
+static BOOL NameHasCI(STRPTR hay, STRPTR needle)
+{
+	STRPTR h;
+	for (h = hay; *h; h++) {
+		STRPTR a = h, b = needle;
+		while (*a && *b) {
+			char x = *a, y = *b;
+			if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+			if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+			if (x != y) break;
+			a++; b++;
+		}
+		if (!*b) return TRUE;
+	}
+	return FALSE;
+}
+
+/* Directory argument -> the archive's install script.  Real scripts have no
+ * filename extension and carry no header, but their first real content is
+ * always an Installer expression, so: keep extensionless, non-executable,
+ * non-uninstaller files whose head LOOKS like an Installer script; discard
+ * the rest and try the next.  See the conversation for the corpus survey. */
+static BOOL LooksLikeInstallerScript(STRPTR path)
+{
+	static char buf[2048];
+	BPTR fh;
+	LONG n, i;
+	BOOL sawOpen = FALSE, sawPrim = FALSE;
+	static const char *prims[] = {
+		"(welcome", "(copyfiles", "(copylib", "(makedir", "(makeassign",
+		"(startup", "(complete", "(exit", "(procedure", "(askdir", "(askbool",
+		"(askchoice", "(askoptions", "(askstring", "(asknumber", "(askfile",
+		"(database", "(foreach", "(tackon", "(getassign", "(set ", "(if ", 0
+	};
+
+	fh = Open(path, MODE_OLDFILE);
+	if (!fh) return FALSE;
+	n = Read(fh, buf, (LONG)sizeof(buf) - 1);
+	Close(fh);
+	if (n <= 0) return FALSE;
+	buf[n] = '\0';
+
+	i = 0;
+	while (i < n) {
+		while (i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\n' || buf[i] == '\r')) i++;
+		if (i < n && buf[i] == ';') { while (i < n && buf[i] != '\n') i++; continue; }
+		break;
+	}
+	if (i < n && buf[i] == '(') sawOpen = TRUE;
+	if (!sawOpen) return FALSE;
+
+	{
+		const char **pp;
+		for (pp = prims; *pp && !sawPrim; pp++)
+			if (NameHasCI((STRPTR)buf, (STRPTR)*pp)) sawPrim = TRUE;
+	}
+	return sawPrim;
+}
+
+static UWORD ScriptNameScore(STRPTR name)
+{
+	if (NameHasCI(name, (STRPTR)"install")) {
+		char c = name[0];
+		if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+		return (UWORD)(c == 'I' ? 3 : 2);
+	}
+	if (NameHasCI(name, (STRPTR)"setup")) return 1;
+	return 0;
+}
+
+static BOOL FindInstallScriptInDir(STRPTR dirPath, char *out, ULONG outSize)
+{
+	BPTR lock;
+	struct FileInfoBlock *fib;
+	char best[NI_MAX_PATH];
+	UWORD bestScore = 0;
+	ULONG bestLen = 0;
+	BOOL found = FALSE;
+
+	lock = Lock(dirPath, ACCESS_READ);
+	if (!lock) return FALSE;
+	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+	if (!fib) { UnLock(lock); return FALSE; }
+
+	if (Examine(lock, fib) && fib->fib_DirEntryType > 0) {
+		while (ExNext(lock, fib)) {
+			STRPTR name = (STRPTR)fib->fib_FileName;
+			char cand[NI_MAX_PATH];
+			ULONG nameLen = 0;
+			UWORD score;
+			BPTR cfh;
+			LONG first = 0;
+
+			if (fib->fib_DirEntryType > 0)          continue;
+			if (NameHasDot(name))                   continue;
+			if (NameHasCI(name, (STRPTR)"uninstall") ||
+			    NameHasCI(name, (STRPTR)"deinstall") ||
+			    NameHasCI(name, (STRPTR)"remove"))  continue;
+
+			{ ULONG k = 0; STRPTR p;
+			  for (p = dirPath; *p && k < sizeof(cand) - 2; p++) cand[k++] = *p;
+			  if (k && cand[k-1] != '/' && cand[k-1] != ':') cand[k++] = '/';
+			  for (p = name; *p && k < sizeof(cand) - 1; p++) { cand[k++] = *p; nameLen++; }
+			  cand[k] = '\0'; }
+
+			cfh = Open((STRPTR)cand, MODE_OLDFILE);
+			if (cfh) {
+				if (Read(cfh, (APTR)&first, 4) == 4 && first == 0x000003F3L) { Close(cfh); continue; }
+				Close(cfh);
+			}
+			if (!LooksLikeInstallerScript((STRPTR)cand)) continue;
+
+			score = ScriptNameScore(name);
+			if (!found || score > bestScore || (score == bestScore && nameLen < bestLen)) {
+				ULONG k;
+				for (k = 0; cand[k] && k < sizeof(best) - 1; k++) best[k] = cand[k];
+				best[k] = '\0';
+				bestScore = score; bestLen = nameLen; found = TRUE;
+			}
+		}
+	}
+
+	FreeMem(fib, sizeof(struct FileInfoBlock));
+	UnLock(lock);
+
+	if (found) {
+		ULONG k;
+		for (k = 0; best[k] && k < outSize - 1; k++) out[k] = best[k];
+		out[k] = '\0';
+	}
+	return found;
+}
+
+static BOOL PathIsDir(STRPTR path)
+{
+	BPTR lock;
+	struct FileInfoBlock *fib;
+	BOOL isDir = FALSE;
+	lock = Lock(path, ACCESS_READ);
+	if (!lock) return FALSE;
+	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+	if (fib) {
+		if (Examine(lock, fib) && fib->fib_DirEntryType > 0) isDir = TRUE;
+		FreeMem(fib, sizeof(struct FileInfoBlock));
+	}
+	UnLock(lock);
+	return isDir;
+}
+
 static void dispatch(STRPTR args)
 {
 	char word[NI_MAX_PATH]; /* NI_MAX_PATH, not NI_MAX_NAME: the fallback case is a script path */
@@ -277,6 +433,18 @@ static void dispatch(STRPTR args)
 			if (WordEqCI(word, (STRPTR)"SCRIPT") && !NextWord(&cursor, word, sizeof(word))) {
 				printUsage();
 				return;
+			}
+			if (PathIsDir(word)) {
+				char found[NI_MAX_PATH];
+				if (FindInstallScriptInDir(word, found, sizeof(found))) {
+					ULONG k;
+					NILogPrintf("Using install script: %s\n", (ULONG)(STRPTR)found);
+					for (k = 0; found[k] && k < sizeof(word) - 1; k++) word[k] = found[k];
+					word[k] = '\0';
+				} else {
+					NILogPrintf("No install script found in %s\n", (ULONG)(STRPTR)word);
+					return;
+				}
 			}
 			while (NextWord(&cursor, w, sizeof(w))) {
 				if (WordEqCI(w, (STRPTR)"APPNAME"))
