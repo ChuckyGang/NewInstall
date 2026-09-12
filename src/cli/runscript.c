@@ -292,6 +292,8 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ctx.success = FALSE;
 	ctx.lastFailed = FALSE;
 	ctx.onErrorExpr = NULL;
+	ctx.trapDepth = 0;
+	ctx.copyNoFail = FALSE;
 	ctx.nprocs = 0;
 	ctx.lastAskDirResult = NULL;
 	ctx.notedNoSubfolderDest = NULL;

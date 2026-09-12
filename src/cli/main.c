@@ -75,7 +75,8 @@ static void printUsage(void)
 	NILogPrintf("  NewInstall INFO <package>\n");
 	NILogPrintf("  NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
 	NILogPrintf("  NewInstall VERIFY [REBUILDINDEX]\n");
-	NILogPrintf("  NewInstall <script>          (run an Installer-language script)\n");
+	NILogPrintf("  NewInstall [SCRIPT] <script> [APPNAME <name>] [LANGUAGE <lang>] [DEFUSER <level>]\n");
+	NILogPrintf("                               (run an Installer-language script; real Installer keywords)\n");
 }
 
 static BOOL IsArgSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -264,7 +265,33 @@ static void dispatch(STRPTR args)
 		/* Not a known subcommand keyword -- matches real Installer's
 		 * convention of "first arg is a script path", drop-in for
 		 * C:Installer. */
-		RunScript(word, NULL, NULL, NULL);
+		/* Real Installer command line, so anything that shells out to
+		 * C:Installer keeps working:
+		 *   Installer [SCRIPT] <file> [APPNAME <name>] [LANGUAGE <lang>]
+		 *             [DEFUSER <level>] [MINUSER <level>] [LOGFILE <f>] [NOLOG] [NOPRETEND]
+		 * APPNAME matters: the MCC installers build their file names from
+		 * @app-name, which only the icon's tooltype used to set. */
+		{
+			char appName[NI_MAX_NAME], language[32], userLevel[16], w[NI_MAX_PATH];
+			appName[0] = language[0] = userLevel[0] = '\0';
+			if (WordEqCI(word, (STRPTR)"SCRIPT") && !NextWord(&cursor, word, sizeof(word))) {
+				printUsage();
+				return;
+			}
+			while (NextWord(&cursor, w, sizeof(w))) {
+				if (WordEqCI(w, (STRPTR)"APPNAME"))
+					NextWord(&cursor, appName, sizeof(appName));
+				else if (WordEqCI(w, (STRPTR)"LANGUAGE"))
+					NextWord(&cursor, language, sizeof(language));
+				else if (WordEqCI(w, (STRPTR)"DEFUSER") || WordEqCI(w, (STRPTR)"MINUSER") || WordEqCI(w, (STRPTR)"USERLEVEL"))
+					NextWord(&cursor, userLevel, sizeof(userLevel));
+				else if (WordEqCI(w, (STRPTR)"LOGFILE"))
+					NextWord(&cursor, w, sizeof(w));        /* we always log, see nilog.h */
+				/* NOLOG / NOPRETEND / NOPRINT: accepted, nothing to do */
+			}
+			RunScript(word, appName[0] ? appName : NULL, language[0] ? language : NULL,
+				userLevel[0] ? userLevel : NULL);
+		}
 	}
 }
 
