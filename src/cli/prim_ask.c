@@ -121,19 +121,51 @@ static struct SExpr *FindKeywordList(struct SExpr *call, STRPTR keyword)
  * FALSE as "the user wants out", aborting the whole install rather than
  * silently falling back to a default, which is what "no way to exit"
  * looked like before this. */
+static VOID TrimEol(char *buf)
+{
+	ULONG len = 0;
+	while (buf[len])
+		len++;
+	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+		buf[--len] = '\0';
+}
+
+/* The Shell leaves the command line's remainder ("amiga:install/x/Install\n")
+ * queued in Input() for ReadArgs() to pick up.  This program parses
+ * GetArgStr() instead and never drains it, so the FIRST console read got
+ * the script path back as the "answer" - ModePro's hotkey came out as
+ * "amiga:install/modepro/installmodepro".  Skip a first line that is
+ * exactly the argument string. */
 static BOOL ReadConsoleLine(char *buf, ULONG bufSize)
 {
+	static BOOL firstRead = TRUE;
 	STRPTR r = FGets(Input(), buf, bufSize);
-	ULONG len = 0;
 
 	if (!r) {
 		buf[0] = '\0';
 		return FALSE;
 	}
-	while (buf[len])
-		len++;
-	while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
-		buf[--len] = '\0';
+	TrimEol(buf);
+	if (firstRead) {
+		STRPTR args = GetArgStr();
+		firstRead = FALSE;
+		if (args) {
+			char a[256]; ULONG i;
+			for (i = 0; args[i] && i < sizeof(a) - 1; i++) a[i] = args[i];
+			a[i] = '\0';
+			TrimEol(a);
+			if (a[0]) {
+				BOOL same = TRUE;
+				for (i = 0; same && (a[i] || buf[i]); i++)
+					if (a[i] != buf[i]) same = FALSE;
+				if (same) {
+					r = FGets(Input(), buf, bufSize);
+					if (!r) { buf[0] = '\0'; return FALSE; }
+					TrimEol(buf);
+				}
+			}
+		}
+	}
 	return TRUE;
 }
 

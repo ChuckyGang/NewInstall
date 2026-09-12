@@ -500,7 +500,9 @@ STRPTR PrimTrap(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 
 	ctx->lastFailed = FALSE;
+	ctx->trapDepth++;
 	result = Eval(ctx, call->u.children[1]);
+	ctx->trapDepth--;
 	if (ctx->lastFailed) {
 		ctx->lastFailed = FALSE; /* swallow the failure at this scope */
 		if (ctx->onErrorExpr)
@@ -567,10 +569,10 @@ STRPTR PrimDebug(struct EvalCtx *ctx, struct SExpr *call)
 		else
 			val = Eval(ctx, arg);
 		if (i > 1)
-			NILogPrintf(" ");
-		NILogPrintf("%s", (ULONG)val);
+			NILogOnly(" ");
+		NILogOnly("%s", (ULONG)val);
 	}
-	NILogPrintf("\n");
+	NILogOnly("\n");
 	return (STRPTR)"";
 }
 

@@ -28,6 +28,8 @@ struct EvalCtx {
 	 * that scope) and evaluates onErrorExpr if PrimOnerror has set one. */
 	BOOL lastFailed;
 	struct SExpr *onErrorExpr; /* NULL if no (onerror ...) has run yet */
+	UWORD trapDepth;   /* > 0 while evaluating a (trap ...) body */
+	BOOL  copyNoFail;  /* current copyfiles/copylib carries (nofail)/(optional "nofail") */
 
 	/* User-defined procedures (found via real-world corpus survey to be
 	 * heavily used -- "procedure"/named-call is a real, documented

@@ -481,6 +481,53 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
  * meaning none of those five ever got installed at all. `choices` and
  * `pattern` (the documented alternatives to `all` for partial-selection
  * copying) aren't implemented either, same reasoning. */
+/* A copy that could not be done is an installation ERROR in the real
+ * Installer: the script stops with the message unless the statement said
+ * (nofail) / (optional "nofail"), or a (trap ...) around it catches the
+ * failure.  Previously every such failure was only printed and the run
+ * carried on to declare the package "installed" - RexxReqTools with its
+ * library missing from the archive was reported as a success. */
+static VOID CopyFailed(struct EvalCtx *ctx, STRPTR what)
+{
+	ctx->lastFailed = TRUE;
+	if (ctx->copyNoFail || ctx->trapDepth > 0)
+		return;
+	NILogPrintf("Install aborted: %s\n", (ULONG)what);
+	ctx->done = TRUE;
+	ctx->success = FALSE;
+}
+
+/* (nofail) flag, or "nofail" inside an (optional ...) list */
+static BOOL CopyIsNoFail(struct SExpr *call)
+{
+	struct SExpr *opt;
+	UWORD i;
+	if (FindFlag(call, (STRPTR)"nofail"))
+		return TRUE;
+	opt = NULL;
+	for (i = 1; i < call->nchild; i++) {
+		struct SExpr *c = call->u.children[i];
+		if (c->type == SX_LIST && c->nchild >= 1 && c->u.children[0]->type == SX_SYMBOL) {
+			STRPTR t = c->u.children[0]->u.text;
+			if ((t[0] == 'o' || t[0] == 'O') && (t[1] == 'p' || t[1] == 'P') && (t[2] == 't' || t[2] == 'T')) {
+				opt = c; break;
+			}
+		}
+	}
+	if (opt) {
+		for (i = 1; i < opt->nchild; i++) {
+			struct SExpr *a = opt->u.children[i];
+			if (a->type == SX_STRING || a->type == SX_SYMBOL) {
+				STRPTR t = a->u.text;
+				if ((t[0] == 'n' || t[0] == 'N') && (t[1] == 'o' || t[1] == 'O') &&
+				    (t[2] == 'f' || t[2] == 'F'))
+					return TRUE;
+			}
+		}
+	}
+	return FALSE;
+}
+
 static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOOL wantInfos)
 {
 	BPTR srcLock;
@@ -512,6 +559,7 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
 		NILogPrintf("copyfiles (all) failed: cannot open source directory %s\n", (ULONG)srcDir);
+		CopyFailed(ctx, srcDir);
 		return;
 	}
 
@@ -554,7 +602,8 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 					 * failed partway through (e.g. destination full,
 					 * source file vanished) gave zero indication
 					 * anything was wrong, looking identical to success. */
-					NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+					{ NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+					  CopyFailed(ctx, (STRPTR)srcPath); }
 			}
 		}
 	}
@@ -650,6 +699,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
 		NILogPrintf("copyfiles (pattern) failed: cannot open source directory %s\n", (ULONG)srcDir);
+		CopyFailed(ctx, srcDir);
 		return;
 	}
 
@@ -709,7 +759,8 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 					 * zero indication anything was wrong (found via a
 					 * real DiskSalv4 run that reported no errors at all
 					 * yet never actually copied the program). */
-					NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+					{ NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+					  CopyFailed(ctx, (STRPTR)srcPath); }
 				}
 			}
 		}
@@ -805,7 +856,8 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	if (!VolumeExists(destDir)) {
 		NILogPrintf("copyfiles failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
-		ctx->lastFailed = TRUE;
+		ctx->copyNoFail = CopyIsNoFail(call);
+		CopyFailed(ctx, destDir);
 		return (STRPTR)"";
 	}
 	if (!ConfirmCopyOp(ctx, call)) {
@@ -813,16 +865,17 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 		return destDir;
 	}
 	MaybeNoteNoSubfolder(ctx, destDir);
+	ctx->copyNoFail = CopyIsNoFail(call);
 
 	if (FindFlag(call, (STRPTR)"all")) {
-		CopyAllFiles(ctx, src, destDir, wantInfos);
 		ctx->lastFailed = FALSE;
+		CopyAllFiles(ctx, src, destDir, wantInfos);
 		return destDir;
 	}
 
 	if (pattern) {
-		CopyPatternMatch(ctx, src, destDir, pattern, FindFlag(call, (STRPTR)"files"), wantInfos);
 		ctx->lastFailed = FALSE;
+		CopyPatternMatch(ctx, src, destDir, pattern, FindFlag(call, (STRPTR)"files"), wantInfos);
 		return destDir;
 	}
 
@@ -832,7 +885,7 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 		LONG err;
 		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
 			NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
-			ctx->lastFailed = TRUE;
+			CopyFailed(ctx, src);
 			return (STRPTR)"";
 		}
 	}
@@ -870,7 +923,8 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	if (!VolumeExists(destDir)) {
 		NILogPrintf("copylib failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
-		ctx->lastFailed = TRUE;
+		ctx->copyNoFail = CopyIsNoFail(call);
+		CopyFailed(ctx, destDir);
 		return (STRPTR)"";
 	}
 	if (!ConfirmCopyOp(ctx, call)) {
@@ -878,6 +932,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		return destDir;
 	}
 	MaybeNoteNoSubfolder(ctx, destDir);
+	ctx->copyNoFail = CopyIsNoFail(call);
 	dst = ResolveDestPath(ctx, destDir, src, newname, FindFlag(call, (STRPTR)"infos"));
 
 	/* Real Installer.guide: "Copies one file using version checking;
@@ -898,7 +953,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		LONG err;
 		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
 			NILogPrintf("copylib failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
-			ctx->lastFailed = TRUE;
+			CopyFailed(ctx, src);
 			return (STRPTR)"";
 		}
 	}
