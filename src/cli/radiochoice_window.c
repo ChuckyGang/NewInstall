@@ -98,7 +98,16 @@ enum RadioChoiceResult ShowRadioChoiceWindow(STRPTR prompt, STRPTR helpText,
 		UWORD lines = 1;
 		for (p = wrapped; *p; p++)
 			if (*p == '\n') lines++;
-		if (lines > 6) lines = 6;
+		/* Cap to what fits above the gadgets, NOT a fixed 6: a taller
+		 * prompt used to keep only 6 rows of layout height while every
+		 * line was still drawn, so the text ran down over the choice
+		 * checkboxes (only the last choice stayed visible). */
+		{
+			UWORD maxLines = (UWORD)((scr->Height - borT - borB) / rowH);
+			if (maxLines > (UWORD)(count + 5)) maxLines -= (UWORD)(count + 5);
+			else maxLines = 1;
+			if (lines > maxLines) lines = maxLines;
+		}
 		promptLines = lines;
 	}
 	promptH = (UWORD)(promptLines * rowH + pad);
@@ -178,9 +187,10 @@ enum RadioChoiceResult ShowRadioChoiceWindow(STRPTR prompt, STRPTR helpText,
 	GT_RefreshWindow(win, NULL);
 	{
 		STRPTR q = wrapped;
-		UWORD y = promptTop + promptLineH;
+		UWORD y = promptTop + fontH;
+		UWORD drawn = 0;
 		SetAPen(win->RPort, 1);
-		while (*q) {
+		while (*q && drawn < promptLines) {
 			STRPTR lineStart = q;
 			LONG len = 0;
 			while (*q && *q != '\n') { q++; len++; }
@@ -188,6 +198,7 @@ enum RadioChoiceResult ShowRadioChoiceWindow(STRPTR prompt, STRPTR helpText,
 			Text(win->RPort, (CONST_STRPTR)lineStart, len);
 			if (*q == '\n') q++;
 			y += promptLineH;
+			drawn++;
 		}
 	}
 
@@ -208,11 +219,12 @@ enum RadioChoiceResult ShowRadioChoiceWindow(STRPTR prompt, STRPTR helpText,
 					break;
 				case IDCMP_REFRESHWINDOW: {
 					STRPTR q = wrapped;
-					UWORD y = promptTop + promptLineH;
+					UWORD y = promptTop + fontH;
+					UWORD drawn = 0;
 					GT_BeginRefresh(win);
 					GT_EndRefresh(win, TRUE);
 					SetAPen(win->RPort, 1);
-					while (*q) {
+					while (*q && drawn < promptLines) {
 						STRPTR lineStart = q;
 						LONG len = 0;
 						while (*q && *q != '\n') { q++; len++; }
@@ -220,6 +232,7 @@ enum RadioChoiceResult ShowRadioChoiceWindow(STRPTR prompt, STRPTR helpText,
 						Text(win->RPort, (CONST_STRPTR)lineStart, len);
 						if (*q == '\n') q++;
 						y += promptLineH;
+						drawn++;
 					}
 					break;
 				}
