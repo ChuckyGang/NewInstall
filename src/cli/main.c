@@ -63,12 +63,25 @@ static void printVersion(void)
 static void PrintBuildStamp(void)
 {
 	NILogPrintf("%s - built %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
+	/* Also report the resident newinstall.library version: the CLI and the
+	 * library are separate binaries and the library only reloads on a reboot,
+	 * so a mismatch here is the fast way to spot a stale library on disk. */
+	{
+		struct Library *lib = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
+		if (lib) {
+			NILogPrintf("%s v%lu.%lu\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME,
+				(ULONG)lib->lib_Version, (ULONG)lib->lib_Revision);
+			CloseLibrary(lib);
+		} else {
+			NILogPrintf("%s not found\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		}
+	}
 	Flush(Output());
 }
 
 static void printUsage(void)
 {
-	NILogPrintf("%s - %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
+	/* PrintBuildStamp() already printed the title/version banner. */
 	NILogPrintf("Usage:\n");
 	NILogPrintf("  NewInstall VERSION\n");
 	NILogPrintf("  NewInstall LIST\n");
