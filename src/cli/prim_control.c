@@ -66,6 +66,17 @@ STRPTR PrimComplete(struct EvalCtx *ctx, struct SExpr *call)
 	return (STRPTR)"";
 }
 
+/* (delopts <opt> ...) -- V43 Installer: drops options previously enabled
+ * with (options ...) - "fail", "nofail", "oknodelete", "force", "askuser".
+ * This interpreter never carries such global option state (each copy
+ * primitive decides per call), so there is nothing to delete; accepted so
+ * DOpus 4.16's `(delopts "AskUser" "OkNoDelete" "Force")` runs clean. */
+STRPTR PrimDelopts(struct EvalCtx *ctx, struct SExpr *call)
+{
+	(void)ctx; (void)call;
+	return (STRPTR)"";
+}
+
 static BOOL StrEq(STRPTR a, STRPTR b)
 {
 	while (*a && *a == *b) { a++; b++; }

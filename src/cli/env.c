@@ -2,9 +2,21 @@
 
 #include "env.h"
 
+/* Variable names are compared case-insensitively: real Installer scripts
+ * mix cases freely - DeliTracker II keys its whole language block on
+ * `(= @LANGUAGE "english")` while the interpreter pre-sets `@language`,
+ * and with a case-sensitive lookup every one of its translated strings
+ * stayed unset (its abort message came out as the bare symbol name). */
 static BOOL StrEq(STRPTR a, STRPTR b)
 {
-	while (*a && *a == *b) { a++; b++; }
+	while (*a && *b) {
+		char x = *a, y = *b;
+		if (x >= 'A' && x <= 'Z') x = (char)(x + 32);
+		if (y >= 'A' && y <= 'Z') y = (char)(y + 32);
+		if (x != y)
+			return FALSE;
+		a++; b++;
+	}
 	return *a == *b;
 }
 

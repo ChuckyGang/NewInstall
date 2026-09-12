@@ -67,6 +67,24 @@ static BOOL EndsWithCI(STRPTR s, STRPTR suffix)
  * volume root (e.g. "SYS:Install"), where the "directory" would
  * otherwise just be the volume name itself ("SYS"), equally
  * meaningless. */
+/* "Install", "Installer", "Installation", "Setup", "Scripts": directory names
+ * real archives use for the folder that merely HOLDS the install script. */
+static BOOL IsGenericDirName(STRPTR s, ULONG len)
+{
+	static const char *generic[] = { "install", "installer", "installation", "setup", "scripts", "s", NULL };
+	ULONG g, i;
+	for (g = 0; generic[g]; g++) {
+		const char *w = generic[g];
+		for (i = 0; i < len && w[i]; i++) {
+			char a = s[i], b = w[i];
+			if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+			if (a != b) break;
+		}
+		if (i == len && !w[i]) return TRUE;
+	}
+	return FALSE;
+}
+
 static VOID DerivePkgName(STRPTR scriptPath, char *out, ULONG outSize)
 {
 	STRPTR fileStart = scriptPath;
@@ -88,6 +106,31 @@ static VOID DerivePkgName(STRPTR scriptPath, char *out, ULONG outSize)
 		STRPTR dirEnd = fileStart - 1; /* the '/' right before fileStart */
 		base = dirStart;
 		len = (ULONG)(dirEnd - dirStart);
+
+		/* A containing directory that is itself just "Install" (or
+		 * similar) says nothing about the package - NewIcons ships
+		 * ".../NewIconsV4/Install/Install_NewIcons", ToolManager
+		 * ".../ToolManager/Install/Install_ToolManager".  Step up one
+		 * level in that case, as long as the parent is a real directory
+		 * and not the volume itself. */
+		if (IsGenericDirName(base, len)) {
+			STRPTR q, parentStart = NULL;
+			char sepBefore = 0;
+			for (q = scriptPath; q < dirStart - 1; q++) {
+				if (*q == '/' || *q == ':') {
+					parentStart = q + 1;
+					sepBefore = *q;
+				}
+			}
+			if (parentStart && parentStart < dirStart - 1 &&
+			    (sepBefore == '/' || sepBefore == ':')) {
+				/* parentStart .. dirStart-2 is the parent component; it
+				 * is a directory (not the volume) when a separator
+				 * precedes it OR it follows the volume's ':' */
+				base = parentStart;
+				len = (ULONG)((dirStart - 1) - parentStart);
+			}
+		}
 	} else {
 		base = fileStart;
 		len = 0;
@@ -267,7 +310,11 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		EnvSet(env, (STRPTR)"@language", language);
 	} else {
 		char langBuf[64];
-		if (GetVar((STRPTR)"Language", (STRPTR)langBuf, sizeof(langBuf), 0) < 0)
+		langBuf[0] = '\0';
+		/* an unset OR EMPTY Language variable both mean "english" - an
+		 * empty @language matches no script's language block at all
+		 * (DeliTracker II then aborted with its message variable unset) */
+		if (GetVar((STRPTR)"Language", (STRPTR)langBuf, sizeof(langBuf), 0) < 0 || !langBuf[0])
 			EnvSet(env, (STRPTR)"@language", (STRPTR)"english");
 		else
 			EnvSet(env, (STRPTR)"@language", (STRPTR)langBuf);

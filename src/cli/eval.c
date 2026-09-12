@@ -17,6 +17,7 @@ extern STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimRename(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimDelete(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call);
+extern STRPTR PrimDelopts(struct EvalCtx *ctx, struct SExpr *call);
 extern STRPTR PrimProtect(struct EvalCtx *ctx, struct SExpr *call);
 
 /* prim_control.c */
@@ -122,6 +123,7 @@ static struct PrimDef PrimTable[] = {
 	{ (STRPTR)"delete",       PrimDelete },
 	{ (STRPTR)"textfile",     PrimTextfile },
 	{ (STRPTR)"complete",     PrimComplete },
+	{ (STRPTR)"delopts",      PrimDelopts },
 	{ (STRPTR)"exit",         PrimExit },
 	{ (STRPTR)"abort",        PrimAbort },
 	{ (STRPTR)"message",      PrimMessage },
@@ -406,6 +408,14 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 		if (StrEqCI(ctx->procs[i].name, name))
 			return CallProcedure(ctx, ctx->procs[i].def, call);
 	}
+
+	/* A bare (sigil-less) VARIABLE in head position is the same string-
+	 * substitution idiom as a literal or #/@ head, one level removed:
+	 * ModePro's `(set path_modepro_prompt (path_modepro_prompt path_commodities))`
+	 * formats a translated "%s" template held in a plain variable.  Only
+	 * reached when no primitive or procedure has that name. */
+	if (EnvHas(ctx->env, name))
+		return EvalStringSubst(ctx, call);
 
 	Printf("Unknown primitive: %s\n", (ULONG)name);
 	return (STRPTR)"";

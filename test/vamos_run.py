@@ -13,6 +13,13 @@ popup path because no custom GUI window can open).  Checks:
   * the package shows up in LIST and UNINSTALL removes what was created
     (phase4: the startup block is inserted exactly once)
 
+Known vamos (amitools 0.8) gaps met so far: dos.library Info() and the
+AssignLock() path crash inside vamos itself (a Python AttributeError /
+TypeError, not an Amiga error).  The AssignLock one is a two-line fix in
+amitools/vamos/lib/dos/DosList.py (create_assign: clear_assign -> del_assign,
+add_assign(name, [path]) -> add_assign(name + ":" + path)); the phase3 lines
+using getdiskspace/makeassign are commented out in the vamos copy below.
+
 Usage:
   python3 test/vamos_run.py                 # phase scripts
   python3 test/vamos_run.py --corpus A B..  # also run real Installer scripts
@@ -26,10 +33,14 @@ ROOT  = os.path.dirname(HERE)
 SYS   = os.environ.get("NI_VAMOS_SYS", os.path.join(HERE, "vamos_sys"))
 BASE  = os.path.join(ROOT, "baseline")
 AMIGA = "/mnt/share/Amiga"
-VAMOS = ["vamos", "-q", "-O", "locale.library=mode:off",
-         "-V", f"sys:{SYS}", "-V", f"Amiga:{AMIGA}",
-         "-a", "LIBS:sys:Libs", "-a", "S:sys:S", "-a", "C:sys:C", "-a", "PROGDIR:sys:C"]
-FAIL_PAT = re.compile(r"-FAIL|Unknown primitive|Cannot open|Parse error|Script error|"
+# 68020 (scripts refuse to install on a plain 68000) and 32 MB: real
+# installers AllocMem() several hundred KB at once, more than vamos' default
+VAMOS = ["vamos", "-q", "-C", "68020", "-m", "32768", "-H", "disable", "-O", "locale.library=mode:off",
+         "-V", f"sys:{SYS}", "-V", f"ram:{SYS}/ram", "-V", f"Work:{SYS}/Work", "-V", f"Amiga:{AMIGA}",
+         "-a", "LIBS:sys:Libs", "-a", "S:sys:S", "-a", "C:sys:C", "-a", "PROGDIR:sys:C",
+         "-a", "DEVS:sys:Devs", "-a", "L:sys:L", "-a", "FONTS:sys:Fonts", "-a", "LOCALE:sys:Locale",
+         "-a", "T:sys:T", "-a", "ENVARC:sys:Prefs/Env-Archive", "-a", "ENV:sys:Prefs/Env-Archive"]
+FAIL_PAT = re.compile(r"-FAIL|TIMEOUT|Unknown primitive|Cannot open|Parse error|Script error|"
                       r"Illegal|invalid memory|Guru|access violation|Traceback", re.I)
 
 def fresh_sys():
@@ -40,6 +51,8 @@ def fresh_sys():
     shutil.copy(os.path.join(ROOT, "out", "newinstall.library"), os.path.join(SYS, "Libs"))
     shutil.copy(os.path.join(ROOT, "out", "NewInstall"), os.path.join(SYS, "C"))
     shutil.copy(os.path.join(ROOT, "out", "NewInstall"), os.path.join(SYS, "NewInstall"))
+    os.makedirs(os.path.join(SYS, "ram"), exist_ok=True)
+    os.makedirs(os.path.join(SYS, "Work"), exist_ok=True)   # many scripts default to Work:
     # one directory per script: NewInstall names a package after the
     # script's containing directory (real archives ship a generic
     # "Install"), so siblings in one dir would collide into one package
@@ -57,8 +70,10 @@ def fresh_sys():
         open(os.path.join(d, os.path.basename(f)), "w", encoding="latin-1").write(text)
 
 def run(args, cwd=SYS, timeout=300):
-    r = subprocess.run(VAMOS + ["C/NewInstall"] + args, cwd=cwd,
-                       capture_output=True, text=True, timeout=timeout)
+    # askoptions/askstring/asknumber fall back to console prompts under
+    # vamos (no custom GUI) and read stdin: a stream of Enters = defaults
+    r = subprocess.run(VAMOS + ["C/NewInstall"] + args, cwd=cwd, input="\n" * 200,
+                       capture_output=True, text=True, encoding="latin-1", timeout=timeout)
     lines = [l for l in (r.stdout + r.stderr).splitlines()]
     # vamos prints auto-acknowledged requesters as "ERROR: -----> EasyRequest"
     lines = [l for l in lines if "-----> EasyRequest" not in l]
@@ -88,9 +103,19 @@ def check_expects(exp, lines):
 def pkg_names(list_lines):
     names = []
     for l in list_lines:
-        if l.startswith("NAME") or l.startswith("NewInstall") or not l.strip(): continue
+        if (l.startswith("NAME") or l.startswith("NewInstall") or not l.strip()
+                or l.startswith("No packages") or "INTERRUPTED]" in l): continue
         names.append(l.split()[0])
     return names
+
+def clear_records():
+    """drop leftover .partial/.aborted records between corpus scripts so one
+    script's crash does not colour the next one's LIST"""
+    d = os.path.join(SYS, "S", "NewInstall", "packages")
+    if os.path.isdir(d):
+        for f in os.listdir(d):
+            if f.endswith(".partial") or f.endswith(".aborted"):
+                os.remove(os.path.join(d, f))
 
 def main():
     keep = "--keep" in sys.argv
@@ -155,6 +180,7 @@ def main():
                "ENTRY TYPE=DIR PATH=\"SYS:KeptAbort\"\n"
                "ENTRY TYPE=FILE PATH=\"SYS:KeptAbort/kept.txt\" SHARED=NO SIZE=0 CHECKSUM=00000000\n"
                "END\n")
+        os.makedirs(os.path.join(SYS, "S", "NewInstall", "packages"), exist_ok=True)
         open(os.path.join(SYS, "S", "NewInstall", "packages", "keptabort.manifest.aborted"), "w").write(rec)
         errs = []
         rc, l1 = run(["LIST"])
@@ -193,14 +219,30 @@ def main():
     for c in corpus:
         full = c if c.startswith("/") else os.path.join(AMIGA, "Install", c)
         rel  = os.path.relpath(full, AMIGA)
-        rc, lines = run([f"Amiga:{rel}"], timeout=600)
+        print(f"RUN   corpus {rel}", flush=True)
+        try:
+            rc, lines = run([f"Amiga:{rel}"], timeout=180)
+        except subprocess.TimeoutExpired:
+            rc, lines = 124, ["TIMEOUT: script did not finish in 180 s (stuck requester or loop?)"]
         errs = [l for l in lines if FAIL_PAT.search(l)]
         if rc != 0: errs.append(f"rc={rc}")
         rc2, ll = run(["LIST"])
         before = set(pkg_names(ll))
-        results.append((f"corpus {rel}", errs, [], lines))
+        aborted = [l for l in lines if l.startswith("Install aborted:") or "installation aborted" in l]
+        exited  = [l for l in lines if l.startswith("Install exited") or l.startswith("Exiting")]
+        if before:
+            status = f"INSTALLED {sorted(before)}"
+        elif aborted:
+            status = "ABORTED by script: " + aborted[0][:90]
+        elif exited:
+            status = "EXITED: " + exited[0][:90]
+        else:
+            status = "NO PACKAGE RECORDED"
+            errs.append("script finished but nothing was installed and no abort/exit was reported")
+        results.append((f"corpus {rel} -> {status}", errs, [], lines))
         for p in before:
             run(["UNINSTALL", p])
+        clear_records()
 
     bad = 0
     for name, errs, missing, lines in results:
@@ -210,7 +252,7 @@ def main():
         for e in errs:    print(f"        {e[:140]}")
         for m in missing: print(f"        expected output line not found: {m!r}")
         if not ok and lines and "--verbose" in sys.argv:
-            for l in lines[-25:]: print("        | " + l[:140])
+            for l in lines[-30:]: print("        | " + l[:230])
     print(f"=== {len(results) - bad} passed, {bad} failed")
     if not keep and bad == 0:
         shutil.rmtree(SYS, ignore_errors=True)
