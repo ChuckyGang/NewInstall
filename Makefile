@@ -61,7 +61,7 @@ cli_c_obj     := $(addprefix obj/cli/,$(patsubst src/cli/%.c,%.o,$(cli_src_c)))
 cli_support_obj := obj/cli/niapi_stubs.o obj/cli/build.o obj/cli/gcc8_c_support.o obj/cli/gcc8_a_support.o
 cli_obj       := $(cli_c_obj) $(cli_support_obj)
 
-.PHONY: all clean test-boot
+.PHONY: all clean test-boot deploy testdisk-reset
 
 all: $(library) $(program)
 
@@ -73,6 +73,25 @@ all: $(library) $(program)
 # since OpenLibrary() doesn't search arbitrary mounts). Distinct from the
 # F5 debug launch (.vscode/launch.json), which boots the bare Kickstart
 # ROM and skips Workbench/SetPatch entirely.
+# --- Amiberry test disk -----------------------------------------------------
+# Config "Dev - NewInstall Clean.uae": DH0: = $(TESTDISK) (working copy),
+# Amiga: = /mnt/share/Amiga, DH2: = out/.  $(TESTBASE) is the pristine
+# WB3.1 tree the working copy is reset from.  C:Installer on the disk is
+# this build's CLI (so archive icons launch it); the library goes to LIBS:.
+TESTBASE ?= /home/john/Amiberry/HardDrives/WB31-NI-Base
+TESTDISK ?= /home/john/Amiberry/HardDrives/WB31-NI-Test
+
+deploy: $(library) $(program)
+	cp $(library) $(TESTDISK)/Libs/NewInstall.library
+	cp $(program) $(TESTDISK)/C/Installer
+	@echo "deployed to $(TESTDISK) - reboot Amiberry if the library changed"
+
+testdisk-reset:
+	rm -rf $(TESTDISK)
+	cp -a $(TESTBASE) $(TESTDISK)
+	$(MAKE) deploy
+
+
 test-boot: $(library) $(program)
 	fs-uae test/wb31-boot.fs-uae
 

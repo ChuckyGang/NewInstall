@@ -258,12 +258,18 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		char canon[NI_MAX_PATH];
 		BOOL haveCanon = FALSE;
 		if (dirLock && NameFromLock(dirLock, (STRPTR)canon, sizeof(canon))) {
-			ULONG n = 0;
+			/* canonical directory + the script's own leaf name; a volume
+			 * root comes back as "SYS:" (no '/' to add), and DerivePkgName
+			 * then falls back to the file name as before */
+			STRPTR leaf = FilePart(scriptPath);
+			ULONG n = 0, k;
 			while (canon[n]) n++;
-			if (n > 0 && n < sizeof(canon) - 2) {
-				canon[n++] = '/'; canon[n++] = 'x'; canon[n] = '\0';   /* a dummy leaf */
-				haveCanon = TRUE;
-			}
+			if (n > 0 && canon[n - 1] != ':' && n < sizeof(canon) - 1)
+				canon[n++] = '/';
+			for (k = 0; leaf[k] && n < sizeof(canon) - 1; k++)
+				canon[n++] = leaf[k];
+			canon[n] = '\0';
+			haveCanon = TRUE;
 		}
 		DerivePkgName(haveCanon ? (STRPTR)canon : scriptPath, pkgName, sizeof(pkgName));
 	}
