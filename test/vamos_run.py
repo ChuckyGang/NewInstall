@@ -196,6 +196,25 @@ def main():
             errs.append("aborted record still listed after UNINSTALL")
         results.append(("UNINSTALL of a kept aborted record", errs, [], ul))
 
+    # CREATEANSWER: record every ask* answer into an answer file
+    if True:
+        d = os.path.join(SYS, "rec"); os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "Install"), "w").write(
+            '(set a (askchoice (prompt "mode?") (choices "x" "y") (default 0)))\n'
+            '(set b (askdir (prompt "where?") (default "SYS:App")))\n'
+            '(makedir "SYS:RecTest")\n(complete)\n')
+        errs = []
+        rc, out = run(["CREATEANSWER", "sys:rec", "ram:rec.answers"])
+        af = os.path.join(SYS, "ram", "rec.answers")
+        if not os.path.exists(af):
+            errs.append("answer file not created")
+        else:
+            txt = open(af, encoding="latin-1").read()
+            if txt.count("ANSWER ") < 2:
+                errs.append("expected >=2 ANSWER lines, got: " + repr(txt[:120]))
+        run(["UNINSTALL", "rec"])
+        results.append(("CREATEANSWER records answers", errs, [], out))
+
     # directory argument: installer given a DIRECTORY finds the install script
     # inside it (extensionless + looks-like-a-script), skipping decoys.
     if True:

@@ -26,6 +26,7 @@
 #include "../lib/niapi.h"
 #include "../version.h"
 #include "nilog.h"
+#include "answerfile.h"
 
 struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
@@ -94,6 +95,7 @@ static void printUsage(void)
 	NILogPrintf("  NewInstall INFO <package>\n");
 	NILogPrintf("  NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
 	NILogPrintf("  NewInstall VERIFY [REBUILDINDEX]\n");
+	NILogPrintf("  NewInstall CREATEANSWER <script|dir> [<outfile>]\n");
 	NILogPrintf("  NewInstall [SCRIPT] <script> [APPNAME <name>] [LANGUAGE <lang>] [DEFUSER <level>]\n");
 	NILogPrintf("                               (run an Installer-language script; real Installer keywords)\n");
 }
@@ -432,6 +434,25 @@ static void dispatch(STRPTR args)
 		} else {
 			NILogPrintf("Usage: NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
 		}
+	} else if (WordEqCI(word, (STRPTR)"CREATEANSWER") || WordEqCI(word, (STRPTR)"RECORD")) {
+		char sp[NI_MAX_PATH], ap[NI_MAX_PATH];
+		if (!NextWord(&cursor, sp, sizeof(sp))) { printUsage(); return; }
+		if (NextWord(&cursor, ap, sizeof(ap))) AF_RequestCreate((STRPTR)ap);
+		else                                   AF_RequestCreate((STRPTR)0);
+		{ ULONG k; for (k = 0; sp[k] && k < sizeof(word) - 1; k++) word[k] = sp[k]; word[k] = '\0'; }
+		if (PathIsDir(word)) {
+			char found[NI_MAX_PATH];
+			if (FindInstallScriptInDir(word, found, sizeof(found))) {
+				ULONG k;
+				NILogPrintf("Using install script: %s\n", (ULONG)(STRPTR)found);
+				for (k = 0; found[k] && k < sizeof(word) - 1; k++) word[k] = found[k];
+				word[k] = '\0';
+			} else {
+				NILogPrintf("No install script found in %s\n", (ULONG)(STRPTR)word);
+				return;
+			}
+		}
+		RunScript(word, NULL, NULL, NULL);
 	} else if (WordEqCI(word, (STRPTR)"VERIFY")) {
 		char opt[16];
 		BOOL rebuild = NextWord(&cursor, opt, sizeof(opt)) && WordEqCI(opt, (STRPTR)"REBUILDINDEX");
@@ -474,6 +495,11 @@ static void dispatch(STRPTR args)
 					NextWord(&cursor, userLevel, sizeof(userLevel));
 				else if (WordEqCI(w, (STRPTR)"LOGFILE"))
 					NextWord(&cursor, w, sizeof(w));        /* we always log, see nilog.h */
+				else if (WordEqCI(w, (STRPTR)"CREATEANSWER") || WordEqCI(w, (STRPTR)"RECORD")) {
+					char ap[NI_MAX_PATH];
+					if (NextWord(&cursor, ap, sizeof(ap))) AF_RequestCreate((STRPTR)ap);
+					else                                   AF_RequestCreate((STRPTR)0);
+				}
 				/* NOLOG / NOPRETEND / NOPRINT: accepted, nothing to do */
 			}
 			RunScript(word, appName[0] ? appName : NULL, language[0] ? language : NULL,

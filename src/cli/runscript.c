@@ -15,6 +15,7 @@
 #include "userlevel_window.h"
 #include "../lib/niapi.h"
 #include "nilog.h"
+#include "answerfile.h"
 #include "../version.h"
 
 extern struct Library *NewInstallBase;
@@ -274,6 +275,9 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		DerivePkgName(haveCanon ? (STRPTR)canon : scriptPath, pkgName, sizeof(pkgName));
 	}
 
+	AF_Begin(scriptPath, (STRPTR)pkgName);
+	if (AF_Path())
+		NILogPrintf("Recording answers to: %s\n", (ULONG)AF_Path());
 	if (NILogOpen(pkgName)) {
 		NILogOnly("NewInstall %s transcript\nscript:  %s\npackage: %s\n\n",
 			(ULONG)(STRPTR)NewInstall_BuildStamp, (ULONG)scriptPath, (ULONG)(STRPTR)pkgName);
@@ -563,6 +567,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ArenaFree(&arena);
 
 closeLib:
+	AF_End();
 	if (NILogPath())
 		NILogPrintf("Log: %s\n", (ULONG)NILogPath());
 	NILogClose();

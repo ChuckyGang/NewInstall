@@ -10,6 +10,7 @@
 
 #include "eval.h"
 #include "nilog.h"
+#include "answerfile.h"
 
 /* prim_fs.c */
 extern STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call);
@@ -409,6 +410,7 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 				STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 				NILogOnly("[%s] %s -> \"%s\"\n", (ULONG)name,
 					(ULONG)(STRPTR)(prompt ? prompt : (STRPTR)""), (ULONG)r);
+				AF_Record(name, prompt, r);   /* CREATEANSWER capture */
 			}
 			return r;
 		}
