@@ -39,6 +39,36 @@
  * hunk) keeps the library single-hunk. */
 extern char LibName[];
 extern char LibIdString[];
+extern const char NewInstallLib_BuildStamp[];
+
+/* lib_IdString composed at InitLib so it carries the real build stamp (see
+ * libbuild.c), not a hand-edited date.  Static: lives for the library's
+ * lifetime, which is what lib_IdString must. */
+static char s_libIdString[96];
+
+static void SD_AppendStr(char *dst, UWORD *pos, UWORD cap, const char *src)
+{
+	while (*src && *pos < cap - 1) dst[(*pos)++] = *src++;
+}
+static void SD_AppendNum(char *dst, UWORD *pos, UWORD cap, ULONG v)
+{
+	char tmp[12]; UWORD n = 0;
+	do { tmp[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+	while (n && *pos < cap - 1) dst[(*pos)++] = tmp[--n];
+}
+static STRPTR SD_BuildIdString(ULONG ver, ULONG rev)
+{
+	UWORD pos = 0;
+	SD_AppendStr(s_libIdString, &pos, sizeof(s_libIdString), "newinstall.library ");
+	SD_AppendNum(s_libIdString, &pos, sizeof(s_libIdString), ver);
+	SD_AppendStr(s_libIdString, &pos, sizeof(s_libIdString), ".");
+	SD_AppendNum(s_libIdString, &pos, sizeof(s_libIdString), rev);
+	SD_AppendStr(s_libIdString, &pos, sizeof(s_libIdString), " (");
+	SD_AppendStr(s_libIdString, &pos, sizeof(s_libIdString), (const char *)NewInstallLib_BuildStamp);
+	SD_AppendStr(s_libIdString, &pos, sizeof(s_libIdString), ")\r\n");
+	s_libIdString[pos] = '\0';
+	return (STRPTR)s_libIdString;
+}
 
 /* Global (not per-base-instance): proto/dos.h's/proto/exec.h's inline
  * call macros expect a plain global variable named exactly SysBase/
@@ -66,7 +96,7 @@ struct NewInstallBase *L_InitImpl(struct NewInstallBase *base, BPTR seglist, str
 	base->lib.lib_Node.ln_Name = LibName;
 	base->lib.lib_Version = 1;
 	base->lib.lib_Revision = 0;
-	base->lib.lib_IdString = LibIdString;
+	base->lib.lib_IdString = SD_BuildIdString(base->lib.lib_Version, base->lib.lib_Revision);
 
 	return base;
 }

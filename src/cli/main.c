@@ -69,8 +69,14 @@ static void PrintBuildStamp(void)
 	{
 		struct Library *lib = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
 		if (lib) {
-			NILogPrintf("%s v%lu.%lu\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME,
-				(ULONG)lib->lib_Version, (ULONG)lib->lib_Revision);
+			/* lib_IdString carries "newinstall.library V.R (build stamp)";
+			 * print it trimmed so a stale library shows its own build date. */
+			STRPTR id = lib->lib_IdString;
+			char b[96]; ULONG k = 0;
+			if (id)
+				while (id[k] && id[k] != '\r' && id[k] != '\n' && k < sizeof(b) - 1) { b[k] = id[k]; k++; }
+			b[k] = '\0';
+			NILogPrintf("%s\n", (ULONG)(STRPTR)(b[0] ? b : (STRPTR)NEWINSTALL_LIBNAME));
 			CloseLibrary(lib);
 		} else {
 			NILogPrintf("%s not found\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);

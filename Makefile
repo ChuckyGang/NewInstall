@@ -139,6 +139,11 @@ obj/cli/niapi_stubs.o : src/cli/niapi_stubs.s
 
 # build.c/.o embed __DATE__/__TIME__ -- force-rebuild every invocation so
 # the stamp matches the current build (same pattern as DiskPart's Makefile).
+# libbuild.o embeds __DATE__/__TIME__ for newinstall.library; add FORCE as a
+# prerequisite (no recipe) so the src/lib/%.c pattern rule still builds it but
+# it is rebuilt on every link, same intent as build.o below.
+obj/lib/libbuild.o: FORCE
+
 obj/cli/build.o: src/build.c FORCE
 	$(info Compiling $<)
 	@$(CC) $(CCFLAGS) -c -o $@ $<
