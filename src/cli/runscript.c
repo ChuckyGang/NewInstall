@@ -142,12 +142,6 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * ParentDir()+CurrentDir() fixes this for both launch paths (CLI
 	 * argument, main.c's WBStartup-derived path) since scriptPath is a
 	 * full path either way. Restored at closeLib on every exit path. */
-	dirLock = ParentDir(lock);
-	if (dirLock) {
-		oldDir = CurrentDir(dirLock);
-		dirChanged = TRUE;
-	}
-
 	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
 	if (!fib) {
 		UnLock(lock);
@@ -155,15 +149,24 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	}
 	Examine(lock, fib);
 	size = fib->fib_Size;
-	UnLock(lock);
 	FreeMem(fib, sizeof(struct FileInfoBlock));
 
 	buf = AllocMem((ULONG)size + 1, MEMF_ANY);
-	if (!buf)
+	if (!buf) {
+		UnLock(lock);
 		goto closeLib;
+	}
 
+	/* Read the script BEFORE changing the current directory: a relative
+	 * scriptPath with a directory part ("Install/Install" run from the
+	 * archive's parent) would otherwise be looked up inside the script's
+	 * own directory and fail to open.  The parent lock is taken first
+	 * because the script lock is released right after Examine(). */
+	dirLock = ParentDir(lock);
+	UnLock(lock);
 	fh = Open(scriptPath, MODE_OLDFILE);
 	if (!fh) {
+		if (dirLock) UnLock(dirLock);
 		FreeMem(buf, (ULONG)size + 1);
 		Printf("Cannot open script: %s\n", (ULONG)scriptPath);
 		goto closeLib;
@@ -171,6 +174,11 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	Read(fh, buf, size);
 	buf[size] = '\0';
 	Close(fh);
+
+	if (dirLock) {
+		oldDir = CurrentDir(dirLock);
+		dirChanged = TRUE;
+	}
 
 	ArenaInit(&arena);
 	ParserInit(&parser, (STRPTR)buf, &arena);
@@ -448,7 +456,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			STRPTR p;
 			for (p = (STRPTR)"Installation of "; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
 			for (p = pkgName; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
-			for (p = (STRPTR)" was aborted.\n\nRoll back everything installed so far?"; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
+			for (p = (STRPTR)" was aborted.\n\nRoll back everything installed so far?\n(\"No\" keeps it; NewInstall UNINSTALL can revert it later.)"; *p && pos < sizeof(promptBuf) - 1; pos++) promptBuf[pos] = *p++;
 			promptBuf[pos] = '\0';
 
 			es.es_StructSize = sizeof(struct EasyStruct);
@@ -465,7 +473,8 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			Printf("%s installation aborted -- rolled back.\n", (ULONG)(STRPTR)pkgName);
 		} else {
 			NI_AbortInstall(ctx.session);
-			Printf("%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
+			Printf("%s installation aborted -- kept what was installed so far (LIST flags it; UNINSTALL %s reverts it).\n",
+				(ULONG)(STRPTR)pkgName, (ULONG)(STRPTR)pkgName);
 		}
 	}
 

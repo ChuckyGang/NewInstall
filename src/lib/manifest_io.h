@@ -75,6 +75,10 @@ BPTR MI_OpenEntries(STRPTR pkgName);
  * (MI_ReadNextEntry already tolerates a truncated .partial with no
  * trailing "END" line). */
 BPTR MI_OpenPartialEntries(STRPTR pkgName);
+/* Same for "<pkg>.manifest.aborted" -- the record kept when a script hit
+ * `abort` and the user declined the immediate rollback; its entries are
+ * still in place on disk, so UNINSTALL can revert them later. */
+BPTR MI_OpenAbortedEntries(STRPTR pkgName);
 
 /* Reads and parses the next "ENTRY ..." line into *out. Returns FALSE at
  * "END" or EOF (a truncated .partial file with no END line is treated

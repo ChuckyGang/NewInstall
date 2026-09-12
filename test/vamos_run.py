@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""NewInstall regression harness under vamos (no emulator window needed).
+
+Builds a throw-away SYS: from test/../baseline (frozen WB3.1 snapshot) plus
+the freshly built out/NewInstall + out/newinstall.library, then runs every
+test/scripts/*.install through the real m68k binary under vamos, which
+auto-acknowledges EasyRequest() dialogs (askbool/askchoice fall back to the
+popup path because no custom GUI window can open).  Checks:
+
+  * exit status 0, no interpreter error lines, no vamos CPU faults
+  * every "; expect <N>" / '; expect "text"' marker in the script appears
+    as an output line, in order
+  * the package shows up in LIST and UNINSTALL removes what was created
+    (phase4: the startup block is inserted exactly once)
+
+Usage:
+  python3 test/vamos_run.py                 # phase scripts
+  python3 test/vamos_run.py --corpus A B..  # also run real Installer scripts
+                                            # (paths under /mnt/share/Amiga/Install)
+  python3 test/vamos_run.py --keep          # leave test/vamos_sys behind
+"""
+import os, re, shutil, subprocess, sys, glob
+
+HERE  = os.path.dirname(os.path.abspath(__file__))
+ROOT  = os.path.dirname(HERE)
+SYS   = os.environ.get("NI_VAMOS_SYS", os.path.join(HERE, "vamos_sys"))
+BASE  = os.path.join(ROOT, "baseline")
+AMIGA = "/mnt/share/Amiga"
+VAMOS = ["vamos", "-q", "-O", "locale.library=mode:off",
+         "-V", f"sys:{SYS}", "-V", f"Amiga:{AMIGA}",
+         "-a", "LIBS:sys:Libs", "-a", "S:sys:S", "-a", "C:sys:C", "-a", "PROGDIR:sys:C"]
+FAIL_PAT = re.compile(r"-FAIL|Unknown primitive|Cannot open|Parse error|Script error|"
+                      r"Illegal|invalid memory|Guru|access violation|Traceback", re.I)
+
+def fresh_sys():
+    shutil.rmtree(SYS, ignore_errors=True)
+    shutil.copytree(BASE, SYS)
+    os.makedirs(os.path.join(SYS, "Libs"), exist_ok=True)
+    os.makedirs(os.path.join(SYS, "C"), exist_ok=True)
+    shutil.copy(os.path.join(ROOT, "out", "newinstall.library"), os.path.join(SYS, "Libs"))
+    shutil.copy(os.path.join(ROOT, "out", "NewInstall"), os.path.join(SYS, "C"))
+    shutil.copy(os.path.join(ROOT, "out", "NewInstall"), os.path.join(SYS, "NewInstall"))
+    # one directory per script: NewInstall names a package after the
+    # script's containing directory (real archives ship a generic
+    # "Install"), so siblings in one dir would collide into one package
+    for f in glob.glob(os.path.join(HERE, "scripts", "*.install")):
+        name = os.path.splitext(os.path.basename(f))[0]
+        d = os.path.join(SYS, "scripts", name)
+        os.makedirs(d, exist_ok=True)
+        text = open(f, encoding="latin-1").read()
+        # vamos' dos.library has holes that abort the whole script with a
+        # Python AttributeError: Info() (getdiskspace) and AssignLock()
+        # (makeassign).  Those lines are commented out in the vamos copy
+        # only - they still run in Amiberry/fs-uae.
+        text = re.sub(r"^([ \t]*\((?:message \(getdiskspace|makeassign|message \(getassign) .*)$",
+                      r"; [vamos: dos call unimplemented] \1", text, flags=re.M)
+        open(os.path.join(d, os.path.basename(f)), "w", encoding="latin-1").write(text)
+
+def run(args, cwd=SYS, timeout=300):
+    r = subprocess.run(VAMOS + ["C/NewInstall"] + args, cwd=cwd,
+                       capture_output=True, text=True, timeout=timeout)
+    lines = [l for l in (r.stdout + r.stderr).splitlines()]
+    # vamos prints auto-acknowledged requesters as "ERROR: -----> EasyRequest"
+    lines = [l for l in lines if "-----> EasyRequest" not in l]
+    return r.returncode, lines
+
+def expects(script_path):
+    out = []
+    for l in open(script_path, encoding="latin-1"):
+        m = re.search(r";\s*expect\s+(\"[^\"]*\"|-?\d+)(?!\d)", l)
+        if m:
+            v = m.group(1).strip('"')
+            out.append(v)
+    return out
+
+def check_expects(exp, lines):
+    """each expected value must appear as a whole output line, in order"""
+    i, missing = 0, []
+    for e in exp:
+        while i < len(lines) and lines[i].strip() != e:
+            i += 1
+        if i == len(lines):
+            missing.append(e)
+        else:
+            i += 1
+    return missing
+
+def pkg_names(list_lines):
+    names = []
+    for l in list_lines:
+        if l.startswith("NAME") or l.startswith("NewInstall") or not l.strip(): continue
+        names.append(l.split()[0])
+    return names
+
+def main():
+    keep = "--keep" in sys.argv
+    corpus = []
+    if "--corpus" in sys.argv:
+        corpus = sys.argv[sys.argv.index("--corpus") + 1:]
+        corpus = [c for c in corpus if not c.startswith("--")]
+    fresh_sys()
+    results = []
+
+    scripts = sorted(glob.glob(os.path.join(HERE, "scripts", "*.install")))
+    for sp in scripts:
+        name = os.path.basename(sp)
+        rc, lines = run([f"sys:scripts/{os.path.splitext(name)[0]}/{name}"])
+        errs = [l for l in lines if FAIL_PAT.search(l)]
+        if any("AttributeError" in l or "vamos failed" in l for l in lines):
+            errs = ["VAMOS-LIMIT: vamos itself crashed (see --verbose); not a NewInstall failure"] + \
+                   [l for l in errs if "Traceback" not in l and "rc=" not in l]
+        # phase3 deliberately provokes one trapped copy failure; the message
+        # "Cannot open ..." there is expected -- only count it when it is
+        # not followed by "after trap"
+        if name.startswith("phase3") and any("after trap" in l for l in lines):
+            errs = [e for e in errs if "Cannot open" not in e]
+        missing = check_expects(expects(sp), lines)
+        if rc != 0 and not name.startswith("phase10_abort"): errs.append(f"rc={rc}")
+        results.append((name, errs, missing, lines))
+
+    # phase4: startup block must be present exactly once after the double run
+    us = os.path.join(SYS, "S", "User-Startup")
+    if os.path.exists(us):
+        n = open(us, encoding="latin-1").read().count("Assign PHASE4TEST:")
+        if n != 1:
+            results.append(("phase4 startup idempotence", [f"'Assign PHASE4TEST:' appears {n}x in S:User-Startup"], [], []))
+    else:
+        results.append(("phase4 startup idempotence", ["S:User-Startup not created"], [], []))
+
+    # aborted install (phase10): either rolled back on the spot, or kept
+    # and flagged - in which case UNINSTALL must be able to clear it
+    rc, lines = run(["LIST"])
+    flagged = any("INTERRUPTED] phase10_abort" in l for l in lines)
+    errs = []
+    if flagged:
+        rc, ul = run(["UNINSTALL", "phase10_abort"])
+        if rc != 0 or any("Failed" in l or re.search(r"Errors: [1-9]", l) for l in ul):
+            errs.append("UNINSTALL of the aborted record failed: " + " | ".join(ul[-3:]))
+        rc, l2 = run(["LIST"])
+        if any("phase10_abort" in l for l in l2):
+            errs.append("aborted record still listed after UNINSTALL")
+    if os.path.exists(os.path.join(SYS, "AbortTest")):
+        errs.append("SYS:AbortTest still exists after abort" + (" + UNINSTALL" if flagged else " (rollback)"))
+    results.append((f"abort handling ({'kept, then UNINSTALL' if flagged else 'rolled back'})", errs, [], lines))
+
+    # an aborted install whose user said "No" to the rollback leaves a
+    # "<pkg>.manifest.aborted" record with live entries; UNINSTALL must
+    # revert those and clear the record.  vamos always answers "Yes" to
+    # the requester, so synthesize that record directly.
+    if True:
+        d = os.path.join(SYS, "KeptAbort"); os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "kept.txt"), "w").write("kept after abort")
+        rec = ("PACKAGE=keptabort\nVERSION=\nINSTALLED=2026-09-12 12:00:00\nSCRIPT=sys:none\n"
+               "INSTALLEDFROM=sys:\nTRACKING=COMPLETE\nNOTES=\n\n"
+               "ENTRY TYPE=DIR PATH=\"SYS:KeptAbort\"\n"
+               "ENTRY TYPE=FILE PATH=\"SYS:KeptAbort/kept.txt\" SHARED=NO SIZE=0 CHECKSUM=00000000\n"
+               "END\n")
+        open(os.path.join(SYS, "S", "NewInstall", "packages", "keptabort.manifest.aborted"), "w").write(rec)
+        errs = []
+        rc, l1 = run(["LIST"])
+        if not any("INTERRUPTED] keptabort" in l for l in l1):
+            errs.append("LIST does not flag the aborted record")
+        rc, ul = run(["UNINSTALL", "keptabort"])
+        if rc != 0 or any("Failed" in l or re.search(r"Errors: [1-9]", l) for l in ul):
+            errs.append("UNINSTALL keptabort: " + " | ".join(ul[-3:]))
+        if os.path.exists(d):
+            errs.append("SYS:KeptAbort still present after UNINSTALL")
+        rc, l2 = run(["LIST"])
+        if any("keptabort" in l for l in l2):
+            errs.append("aborted record still listed after UNINSTALL")
+        results.append(("UNINSTALL of a kept aborted record", errs, [], ul))
+
+    # package cycle
+    rc, lines = run(["LIST"])
+    names = pkg_names(lines)
+    expected_pkgs = {os.path.splitext(os.path.basename(s))[0] for s in scripts} - {"phase10_abort"}
+    missing_pkgs = sorted(p for p in expected_pkgs if p not in names)
+    if missing_pkgs:
+        results.append(("LIST", [f"packages not listed: {missing_pkgs}"], [], lines))
+    rc, lines = run(["VERIFY"])
+    if rc != 0 or any(FAIL_PAT.search(l) for l in lines):
+        results.append(("VERIFY", [l for l in lines if FAIL_PAT.search(l)] or [f"rc={rc}"], [], lines))
+    for p in sorted(expected_pkgs):
+        rc, lines = run(["UNINSTALL", p])
+        errs = [l for l in lines if FAIL_PAT.search(l) or re.search(r"Errors: [1-9]", l)]
+        if rc != 0: errs.append(f"rc={rc}")
+        if errs: results.append((f"UNINSTALL {p}", errs, [], lines))
+    left = [d for d in os.listdir(SYS) if d.startswith("Phase") or d == "HelloWorld"]
+    if left:
+        results.append(("cleanup after uninstall", [f"still present in SYS: {left}"], [], []))
+
+    # real scripts (smoke: runs to completion, package recorded, uninstalls)
+    for c in corpus:
+        full = c if c.startswith("/") else os.path.join(AMIGA, "Install", c)
+        rel  = os.path.relpath(full, AMIGA)
+        rc, lines = run([f"Amiga:{rel}"], timeout=600)
+        errs = [l for l in lines if FAIL_PAT.search(l)]
+        if rc != 0: errs.append(f"rc={rc}")
+        rc2, ll = run(["LIST"])
+        before = set(pkg_names(ll))
+        results.append((f"corpus {rel}", errs, [], lines))
+        for p in before:
+            run(["UNINSTALL", p])
+
+    bad = 0
+    for name, errs, missing, lines in results:
+        ok = not errs and not missing
+        bad += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'}  {name}")
+        for e in errs:    print(f"        {e[:140]}")
+        for m in missing: print(f"        expected output line not found: {m!r}")
+        if not ok and lines and "--verbose" in sys.argv:
+            for l in lines[-25:]: print("        | " + l[:140])
+    print(f"=== {len(results) - bad} passed, {bad} failed")
+    if not keep and bad == 0:
+        shutil.rmtree(SYS, ignore_errors=True)
+    sys.exit(1 if bad else 0)
+
+if __name__ == "__main__":
+    main()

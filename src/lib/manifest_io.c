@@ -503,6 +503,25 @@ BPTR MI_OpenPartialEntries(STRPTR pkgName)
 	return fh;
 }
 
+BPTR MI_OpenAbortedEntries(STRPTR pkgName)
+{
+	char path[NI_MAX_PATH];
+	char line[256];
+	BPTR fh;
+
+	MI_PackagePath(path, pkgName, (STRPTR)".manifest.aborted");
+	fh = Open(path, MODE_OLDFILE);
+	if (!fh)
+		return 0;
+
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		if (!line[0])
+			break;
+	}
+
+	return fh;
+}
+
 BOOL MI_ReadNextEntry(BPTR fh, struct NIFileEntry *out)
 {
 	char line[256];

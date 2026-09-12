@@ -1,0 +1,11 @@
+; phase10_abort.install -- an install that records work and then hits
+; (abort).  The "roll back everything installed so far?" requester decides
+; what is left behind: Yes = files gone, no record; No = files stay and
+; LIST flags "[INSTALL INTERRUPTED] phase10_abort: aborted" until
+; UNINSTALL phase10_abort reverts it.  The harness accepts either answer
+; (vamos auto-acknowledges requesters) and checks the matching outcome.
+(makedir "SYS:AbortTest")
+(textfile (dest "SYS:AbortTest/marker.txt") (append "will be rolled back"))
+(message "about to abort")
+(abort "deliberate abort for the harness")
+(message "after-abort-FAIL")

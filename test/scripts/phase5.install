@@ -3,7 +3,7 @@
 (makedir $dir)
 (textfile
 	(dest "SYS:Phase5Test/tracked.txt")
-	(data "original content")
+	(append "original content")
 )
 (message "install done")
 (complete)

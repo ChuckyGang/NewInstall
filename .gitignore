@@ -7,3 +7,4 @@ out/
 # committed/published. Matches DiskPart's own test/*.hdf exclusion.
 baseline/
 test/*.hdf
+test/vamos_sys/

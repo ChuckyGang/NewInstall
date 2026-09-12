@@ -8,7 +8,7 @@
 (message "after complete 50 - should print")
 (textfile
 	(dest "SYS:Phase7Test/marker.txt")
-	(data "phase7 ran past multiple complete() calls")
+	(append "phase7 ran past multiple complete() calls")
 )
 (complete 100)
 (message "after complete 100 - should print")

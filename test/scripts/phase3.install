@@ -7,7 +7,7 @@
 
 (textfile
 	(dest "SYS:Phase3Test/notes.txt")
-	(data "hello from textfile")
+	(append "hello from textfile")
 )
 
 (set #notespath (tackon $dir "notes.txt"))

@@ -176,7 +176,10 @@ static ULONG ComputeChecksum(STRPTR path, BOOL *ok)
 	return sum;
 }
 
-static BOOL ArchiveManifest(STRPTR pkgName)
+/* Move packages/<pkg><suffix> to archive/<pkg>-<stamp><suffix>.  suffix is
+ * ".manifest" for a committed package, ".manifest.aborted" for the record
+ * of an aborted install that UNINSTALL has just reverted. */
+static BOOL ArchiveManifestSuffix(STRPTR pkgName, STRPTR suffix)
 {
 	char src[NI_MAX_PATH];
 	char dst[NI_MAX_PATH];
@@ -184,7 +187,7 @@ static BOOL ArchiveManifest(STRPTR pkgName)
 	ULONG i;
 	STRPTR p;
 
-	MI_PackagePath(src, pkgName, (STRPTR)".manifest");
+	MI_PackagePath(src, pkgName, suffix);
 
 	MI_FormatFileStamp(stamp);
 	i = 0;
@@ -193,7 +196,7 @@ static BOOL ArchiveManifest(STRPTR pkgName)
 	for (p = pkgName; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
 	if (i < NI_MAX_PATH - 1) dst[i++] = '-';
 	for (p = stamp; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
-	for (p = (STRPTR)".manifest"; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
+	for (p = suffix; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
 	dst[i] = '\0';
 
 	/* AmigaDOS's Rename() fails outright if the destination already
@@ -205,6 +208,22 @@ static BOOL ArchiveManifest(STRPTR pkgName)
 	 * failing just means no prior collision, fine. */
 	DeleteFile(dst);
 	return Rename(src, dst) != 0;
+}
+
+static BOOL ArchiveManifest(STRPTR pkgName)
+{
+	return ArchiveManifestSuffix(pkgName, (STRPTR)".manifest");
+}
+
+/* TRUE if path currently exists (any kind).  Callers have volume
+ * requesters suppressed already, so an unmounted volume just says no. */
+static BOOL PathExists(STRPTR path)
+{
+	BPTR l = Lock(path, ACCESS_READ);
+	if (!l)
+		return FALSE;
+	UnLock(l);
+	return TRUE;
 }
 
 /* Shared by NI_UninstallPackageImpl (a normal, already-committed
@@ -263,6 +282,12 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 					removed++;
 				} else if (DeleteFile(e->Path)) {
 					removed++;
+				} else if (!PathExists(e->Path)) {
+					/* Already gone: the script itself renamed or
+					 * deleted it later on (rename/delete leave the
+					 * original ENTRY in place, see prim_fs.c), or the
+					 * user removed it.  Nothing left to undo. */
+					removed++;
 				} else {
 					errors++;
 				}
@@ -274,6 +299,8 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 				removed++;
 			} else if (DeleteFile(e->Path)) {
 				removed++;
+			} else if (!PathExists(e->Path)) {
+				removed++;              /* already gone, see above */
 			} else {
 				/* Most likely non-empty (something the manifest
 				 * doesn't know about was added later) -- not fatal,
@@ -340,6 +367,7 @@ LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallRepo
 	BPTR fh;
 	ULONG count = 0;
 	ULONG removed, kept, errors, modified;
+	BOOL aborted = FALSE;
 
 	if (!pkgName)
 		return FALSE;
@@ -350,8 +378,17 @@ LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallRepo
 
 	fh = MI_OpenEntries(pkgName);
 	if (!fh) {
-		FreeMem(entries, sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES);
-		return FALSE;
+		/* Not a committed package -- maybe the record of an ABORTED
+		 * install ("<pkg>.manifest.aborted": the script hit `abort`
+		 * and the user chose to keep what was installed so far).  Its
+		 * entries are still in place, and LIST flags it as
+		 * [INSTALL INTERRUPTED] until it is dealt with; this is how. */
+		fh = MI_OpenAbortedEntries(pkgName);
+		if (!fh) {
+			FreeMem(entries, sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES);
+			return FALSE;
+		}
+		aborted = TRUE;
 	}
 	while (count < NI_MAX_UNINSTALL_ENTRIES && MI_ReadNextEntry(fh, &entries[count]))
 		count++;
@@ -371,7 +408,10 @@ LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallRepo
 	FreeMem(entries, sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES);
 
 	if (!(flags & NIUF_DRYRUN)) {
-		ArchiveManifest(pkgName);
+		if (aborted)
+			ArchiveManifestSuffix(pkgName, (STRPTR)".manifest.aborted");
+		else
+			ArchiveManifest(pkgName);
 		II_Rebuild();
 	}
 

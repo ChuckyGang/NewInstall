@@ -44,6 +44,7 @@ NewInstall <script>                        run an Installer-language script
 NewInstall LIST                            table of installed packages
 NewInstall INFO <package>                  full manifest dump for one package
 NewInstall UNINSTALL <package> [FORCE] [PRETEND]
+                                          (also reverts + clears an aborted install's record)
 NewInstall VERIFY [REBUILDINDEX]           flag interrupted installs, rebuild the file index
 NewInstall VERSION
 ```
