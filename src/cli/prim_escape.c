@@ -78,9 +78,14 @@ static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd, BOOL useExecuteDir
 	}
 
 	NILogOnly("[run] %s\n", (ULONG)cmd);
-	nilIn = Open((STRPTR)"NIL:", MODE_OLDFILE);
+	/* Like the real Installer, an interactive console is handed on to the
+	 * command so it can prompt (AmiTCP's setup runs its own `login`); only
+	 * a non-interactive Input() (WB launch, redirection) gets NIL:. */
+	nilIn = 0;
+	if (!(Input() && IsInteractive(Input())))
+		nilIn = Open((STRPTR)"NIL:", MODE_OLDFILE);
 
-	tags[0].ti_Tag = SYS_Input;  tags[0].ti_Data = (ULONG)nilIn;
+	tags[0].ti_Tag = SYS_Input;  tags[0].ti_Data = nilIn ? (ULONG)nilIn : (ULONG)Input();
 	tags[1].ti_Tag = SYS_Output; tags[1].ti_Data = (ULONG)Output();
 	tags[2].ti_Tag = TAG_DONE;   tags[2].ti_Data = 0;
 

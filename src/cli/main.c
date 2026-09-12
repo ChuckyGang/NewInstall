@@ -496,6 +496,18 @@ int main(void)
 	 * FALSE) and so no argument string to read. */
 	args = WBStartupMsg ? (STRPTR)"" : GetArgStr();
 
+	/* The Shell queues the argument line in Input() for ReadArgs() to
+	 * read.  We take GetArgStr() instead, so unless it is drained here the
+	 * first console read of the run - an askstring prompt, or a command a
+	 * script (run)s - gets the command line back as its input (AmiTCP's
+	 * host-name prompt answered itself with the script path).  The worker
+	 * shares this Input() handle.  WaitForChar() keeps this from blocking
+	 * when nothing is queued (started by something other than a Shell). */
+	if (!WBStartupMsg && Input() && IsInteractive(Input()) && WaitForChar(Input(), 20000)) {
+		char eat[512];
+		FGets(Input(), eat, sizeof(eat));
+	}
+
 	g_parentTask = FindTask(NULL);
 	sigBit = AllocSignal(-1);
 	g_workerDoneSig = (sigBit >= 0) ? (1UL << sigBit) : SIGBREAKF_CTRL_C;
