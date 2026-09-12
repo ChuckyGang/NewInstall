@@ -394,6 +394,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			chosenLevel = defaultLevel;
 
 		EnvSet(env, (STRPTR)"@user-level", FormatNumber(&arena, chosenLevel));
+		NILogOnly("[user level] -> %ld (0 novice, 1 average, 2 expert)\n", (ULONG)chosenLevel);
 	}
 
 	/* @installer-version: per the real Installer.guide's "Pre-Defined

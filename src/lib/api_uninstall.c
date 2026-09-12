@@ -241,7 +241,7 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 	ULONG *removedOut, ULONG *keptOut, ULONG *errorsOut, ULONG *modifiedOut)
 {
 	ULONG removed = 0, kept = 0, errors = 0, modified = 0;
-	LONG i;
+	LONG i, delErr = 0;
 	APTR savedWindowPtr;
 
 	SuppressVolumeRequests(&savedWindowPtr);
@@ -299,12 +299,15 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 				removed++;
 			} else if (DeleteFile(e->Path)) {
 				removed++;
-			} else if (!PathExists(e->Path)) {
+			} else if ((delErr = IoErr()), !PathExists(e->Path)) {
 				removed++;              /* already gone, see above */
+			} else if (delErr == ERROR_DIRECTORY_NOT_EMPTY) {
+				/* Still holds things that are not ours: a system
+				 * drawer the script copied into (SYS:Prefs, WBStartup)
+				 * or another package's files.  Leaving it is the
+				 * right outcome, not an error - report it as kept. */
+				kept++;
 			} else {
-				/* Most likely non-empty (something the manifest
-				 * doesn't know about was added later) -- not fatal,
-				 * the directory is just left behind. */
 				errors++;
 			}
 			break;

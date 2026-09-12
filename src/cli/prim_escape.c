@@ -20,6 +20,7 @@
 
 #include "eval.h"
 #include "../lib/niapi.h"
+#include "nilog.h"
 
 /* Per the real, public Installer.guide's "s_run"/"s_execute" nodes:
  * both "return... the primary result of the program/script directly"
@@ -76,6 +77,7 @@ static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd, BOOL useExecuteDir
 		}
 	}
 
+	NILogOnly("[run] %s\n", (ULONG)cmd);
 	nilIn = Open((STRPTR)"NIL:", MODE_OLDFILE);
 
 	tags[0].ti_Tag = SYS_Input;  tags[0].ti_Data = (ULONG)nilIn;
