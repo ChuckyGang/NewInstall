@@ -168,6 +168,59 @@ LONG SD_RecordDiff(STRPTR pkgName, STRPTR marker, STRPTR commandText)
 	return (LONG)nextId;
 }
 
+/* Delete the <pkg>.startupdiff sidecar once every block in it has been
+ * reverted (each revert blanks its own MARKER= line first).  Without this
+ * the sidecars piled up in S:NewInstall/startup forever after uninstall. */
+/* Remove one DIFFID=<n>..ENDBLOCK record from the sidecar so a later
+ * SD_ForgetIfEmpty knows when the file is spent. */
+static VOID SD_DropRecord(STRPTR pkgName, ULONG diffId)
+{
+	char sidecarPath[NI_MAX_PATH], newPath[NI_MAX_PATH], line[SD_LINE_MAX];
+	BPTR inFh, outFh;
+	BOOL skipping = FALSE;
+	ULONG i;
+
+	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+	for (i = 0; sidecarPath[i] && i < sizeof(newPath) - 5; i++) newPath[i] = sidecarPath[i];
+	newPath[i] = '\0';
+	for (i = 0; i < 4; i++) { ULONG n = 0; while (newPath[n]) n++; newPath[n] = ".new"[i]; newPath[n+1] = '\0'; }
+
+	inFh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
+	if (!inFh) return;
+	outFh = Open((STRPTR)newPath, MODE_NEWFILE);
+	if (!outFh) { Close(inFh); return; }
+	while (MI_ReadLine(inFh, line, sizeof(line))) {
+		char tok[16];
+		if (MI_GetToken(line, (STRPTR)"DIFFID", tok, sizeof(tok))) {
+			ULONG val = 0; STRPTR q = tok;
+			while (*q >= '0' && *q <= '9') val = val * 10 + (ULONG)(*q++ - '0');
+			skipping = (val == diffId);
+		}
+		if (!skipping) { FPuts(outFh, line); FPuts(outFh, (STRPTR)"\n"); }
+		if (skipping && StartsWith(line, (STRPTR)"ENDBLOCK")) skipping = FALSE;
+	}
+	Close(inFh); Close(outFh);
+	DeleteFile((STRPTR)sidecarPath);
+	Rename((STRPTR)newPath, (STRPTR)sidecarPath);
+}
+
+static VOID SD_ForgetIfEmpty(STRPTR pkgName)
+{
+	char sidecarPath[NI_MAX_PATH], line[SD_LINE_MAX];
+	BPTR fh;
+	BOOL anyLeft = FALSE;
+	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+	fh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
+	if (!fh)
+		return;
+	while (MI_ReadLine(fh, line, sizeof(line))) {
+		if (StartsWith(line, (STRPTR)"DIFFID=")) { anyLeft = TRUE; break; }
+	}
+	Close(fh);
+	if (!anyLeft)
+		DeleteFile((STRPTR)sidecarPath);
+}
+
 BOOL SD_RevertDiff(STRPTR pkgName, ULONG diffId)
 {
 	char sidecarPath[NI_MAX_PATH];
@@ -184,24 +237,33 @@ BOOL SD_RevertDiff(STRPTR pkgName, ULONG diffId)
 		return FALSE;
 
 	marker[0] = '\0';
-	while (MI_ReadLine(fh, line, sizeof(line))) {
-		char tok[16];
-		if (MI_GetToken(line, (STRPTR)"DIFFID", tok, sizeof(tok))) {
-			ULONG val = 0;
-			STRPTR q = tok;
-			while (*q >= '0' && *q <= '9')
-				val = val * 10 + (ULONG)(*q++ - '0');
-			matching = (val == diffId);
-		} else if (matching && MI_GetToken(line, (STRPTR)"MARKER", marker, sizeof(marker))) {
-			break;
+	{
+		BOOL found = FALSE;
+		while (MI_ReadLine(fh, line, sizeof(line))) {
+			char tok[16];
+			if (MI_GetToken(line, (STRPTR)"DIFFID", tok, sizeof(tok))) {
+				ULONG val = 0;
+				STRPTR q = tok;
+				while (*q >= '0' && *q <= '9')
+					val = val * 10 + (ULONG)(*q++ - '0');
+				matching = (val == diffId);
+			} else if (matching && StartsWith(line, (STRPTR)"MARKER=")) {
+				/* value may be empty ("MARKER="); an unnamed block still
+				 * has to be revertible - do not treat empty as "no record" */
+				MI_GetToken(line, (STRPTR)"MARKER", marker, sizeof(marker));
+				found = TRUE;
+				break;
+			}
 		}
+		Close(fh);
+		if (!found)
+			return FALSE;
 	}
-	Close(fh);
-
-	if (!marker[0])
-		return FALSE;
 
 	BuildBeginLine(beginLine, sizeof(beginLine), marker);
 	BuildEndLine(endLine, sizeof(endLine), marker);
-	return RewriteStartupSequence(beginLine, endLine, NULL);
+	RewriteStartupSequence(beginLine, endLine, NULL);
+	SD_DropRecord(pkgName, diffId);
+	SD_ForgetIfEmpty(pkgName);
+	return TRUE;
 }

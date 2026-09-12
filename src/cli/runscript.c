@@ -321,7 +321,11 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * that never set it themselves at all, relying entirely on the
 	 * icon's tooltype the way real Installer does. No icon at all (a
 	 * plain CLI-argument launch) leaves this "", same as before. */
-	EnvSet(env, (STRPTR)"@app-name", appName ? appName : (STRPTR)"");
+	/* Default @app-name to the package name when no APPNAME tooltype/keyword
+	   was given: an empty @app-name made (startup @app-name ...) write an
+	   unnamed ";BEGIN "/";END " block that SD_RevertDiff then refused to
+	   revert (empty marker), so AmiTCP's block survived every uninstall. */
+	EnvSet(env, (STRPTR)"@app-name", (appName && appName[0]) ? appName : (STRPTR)pkgName);
 
 	/* @language: per the real Installer.guide's "Standard Invocation"/
 	 * "Pre-Defined Variables" nodes: a LANGUAGE tooltype "sets the
