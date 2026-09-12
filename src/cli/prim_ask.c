@@ -10,7 +10,7 @@
  * askstring/asknumber/askchoice/askoptions read real answers from the
  * process's own console (Input()/Output() -- either an inherited Shell
  * console, or the CON: window main.c opens for a Workbench launch) via
- * plain Printf()/FGets(), rather than a custom Intuition window with
+ * plain NILogPrintf()/FGets(), rather than a custom Intuition window with
  * gadgets (no stock ASL/EasyRequest primitive does free-form text/list
  * entry, and that's real, substantial GUI work for later). This is a
  * deliberate debug-now/prettify-later tradeoff: it makes real scripts'
@@ -44,6 +44,7 @@
 #include "askoptions_window.h"
 #include "radiochoice_window.h"
 #include "../lib/niapi.h"
+#include "nilog.h"
 
 /* ASL's file requester is well known to leave the calling process's
  * current directory pointed at wherever the user last navigated in the
@@ -483,7 +484,7 @@ STRPTR PrimAskdir(struct EvalCtx *ctx, struct SExpr *call)
 	}
 
 	/* ASKDIR_SETUP_FAILED */
-	Printf("askdir: custom GUI unavailable, using file requester\n");
+	NILogPrintf("askdir: custom GUI unavailable, using file requester\n");
 	return PrimAskdirASL(ctx, call);
 }
 
@@ -609,7 +610,7 @@ STRPTR PrimAskbool(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"FALSE";
 	}
 	if (r != RADIOCHOICE_OK) {
-		Printf("askbool: custom GUI unavailable, using popup\n");
+		NILogPrintf("askbool: custom GUI unavailable, using popup\n");
 		return PrimAskboolEasy(ctx, call);
 	}
 	return outIndex == 0 ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
@@ -631,8 +632,8 @@ STRPTR PrimAskstring(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR def = FindKeywordArg(ctx, call, (STRPTR)"default");
 	char buf[256];
 
-	Printf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Enter a value:"));
-	Printf("[%s]: ", (ULONG)(STRPTR)(def ? def : (STRPTR)""));
+	NILogPrintf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Enter a value:"));
+	NILogPrintf("[%s]: ", (ULONG)(STRPTR)(def ? def : (STRPTR)""));
 	Flush(Output());
 	if (!ReadConsoleLine(buf, sizeof(buf))) {
 		AbortViaClosedWindow(ctx);
@@ -663,8 +664,8 @@ STRPTR PrimAsknumber(struct EvalCtx *ctx, struct SExpr *call)
 		lo = def;
 	}
 
-	Printf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Enter a number:"));
-	Printf("[%ld]: ", (ULONG)def);
+	NILogPrintf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Enter a number:"));
+	NILogPrintf("[%ld]: ", (ULONG)def);
 	Flush(Output());
 	if (!ReadConsoleLine(buf, sizeof(buf))) {
 		AbortViaClosedWindow(ctx);
@@ -848,7 +849,7 @@ STRPTR PrimAskchoice(struct EvalCtx *ctx, struct SExpr *call)
 		return FormatNumber(ctx->arena, def);
 	}
 	if (r != RADIOCHOICE_OK) {
-		Printf("askchoice: custom GUI unavailable, using popup\n");
+		NILogPrintf("askchoice: custom GUI unavailable, using popup\n");
 		return PrimAskchoiceEasy(ctx, call);
 	}
 	return FormatNumber(ctx->arena, realIndex[outIndex]);
@@ -869,16 +870,16 @@ static STRPTR PrimAskoptionsConsole(struct EvalCtx *ctx, struct SExpr *call)
 	ULONG mask;
 	UWORD i;
 
-	Printf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Select any:"));
+	NILogPrintf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Select any:"));
 	if (choicesList) {
 		for (i = 1; i < choicesList->nchild; i++) {
 			STRPTR label = Eval(ctx, choicesList->u.children[i]);
 			if (label[0])
-				Printf("  %ld) [%s] %s\n", (ULONG)(i - 1),
+				NILogPrintf("  %ld) [%s] %s\n", (ULONG)(i - 1),
 					(ULONG)(STRPTR)((def & (1UL << (i - 1))) ? "x" : " "), (ULONG)(STRPTR)label);
 		}
 	}
-	Printf("Type the numbers to check, space-separated (Enter = keep the [x]/[ ] shown above): ");
+	NILogPrintf("Type the numbers to check, space-separated (Enter = keep the [x]/[ ] shown above): ");
 	Flush(Output());
 	if (!ReadConsoleLine(buf, sizeof(buf))) {
 		AbortViaClosedWindow(ctx);
@@ -949,7 +950,7 @@ STRPTR PrimAskoptions(struct EvalCtx *ctx, struct SExpr *call)
 		return FormatNumber(ctx->arena, (LONG)def);
 	}
 	if (r != ASKOPTIONS_OK) {
-		Printf("askoptions: custom GUI unavailable, using console\n");
+		NILogPrintf("askoptions: custom GUI unavailable, using console\n");
 		return PrimAskoptionsConsole(ctx, call);
 	}
 	return FormatNumber(ctx->arena, (LONG)outMask);

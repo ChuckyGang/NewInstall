@@ -40,6 +40,7 @@
 
 #include "eval.h"
 #include "../lib/niapi.h"
+#include "nilog.h"
 
 /* Generous but finite loop bound for while/until/foreach -- a script
  * bug (or a condition that can never become false) hangs the interpreter
@@ -61,7 +62,8 @@
 STRPTR PrimComplete(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR pct = (call->nchild >= 2) ? Eval(ctx, call->u.children[1]) : (STRPTR)"";
-	Printf("%s%% complete\n", (ULONG)pct);
+	if (pct[0])   /* a bare (complete) has nothing to report */
+		NILogPrintf("%s%% complete\n", (ULONG)pct);
 	Flush(Output());
 	return (STRPTR)"";
 }
@@ -151,7 +153,7 @@ STRPTR PrimAbort(struct EvalCtx *ctx, struct SExpr *call)
 		buf[pos] = '\0';
 	msg = (buf && pos) ? (STRPTR)buf : (STRPTR)"aborted";
 
-	Printf("Install aborted: %s\n", (ULONG)msg);
+	NILogPrintf("Install aborted: %s\n", (ULONG)msg);
 	ctx->done = TRUE;
 	ctx->success = FALSE;
 	return (STRPTR)"";
@@ -210,7 +212,7 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 
-	Printf("%s\n", (ULONG)msg);
+	NILogPrintf("%s\n", (ULONG)msg);
 	Flush(Output()); /* so progress survives a crash later in the script, not just a clean exit */
 
 	if (IntuitionBase) {
@@ -385,7 +387,7 @@ STRPTR PrimWhile(struct EvalCtx *ctx, struct SExpr *call)
 	while (!ctx->done && IsTruthy(Eval(ctx, call->u.children[1]))) {
 		EvalSequence(ctx, call, 2);
 		if (++guard > MAX_LOOP_ITERATIONS) {
-			Printf("while: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
+			NILogPrintf("while: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
 			break;
 		}
 	}
@@ -402,7 +404,7 @@ STRPTR PrimUntil(struct EvalCtx *ctx, struct SExpr *call)
 	while (!ctx->done && !IsTruthy(Eval(ctx, call->u.children[1]))) {
 		EvalSequence(ctx, call, 2);
 		if (++guard > MAX_LOOP_ITERATIONS) {
-			Printf("until: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
+			NILogPrintf("until: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
 			break;
 		}
 	}
@@ -470,7 +472,7 @@ STRPTR PrimForeach(struct EvalCtx *ctx, struct SExpr *call)
 		EnvSet(ctx->env, (STRPTR)"@each-type", FormatNumber(ctx->arena, ap->ap_Info.fib_DirEntryType));
 		EvalSequence(ctx, call, 3);
 		if (++guard > MAX_LOOP_ITERATIONS) {
-			Printf("foreach: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
+			NILogPrintf("foreach: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
 			break;
 		}
 		err = MatchNext(ap);
@@ -528,7 +530,7 @@ STRPTR PrimWelcome(struct EvalCtx *ctx, struct SExpr *call)
 	UWORD i;
 	for (i = 1; i < call->nchild; i++) {
 		STRPTR msg = Eval(ctx, call->u.children[i]);
-		Printf("%s\n", (ULONG)msg);
+		NILogPrintf("%s\n", (ULONG)msg);
 	}
 	if (call->nchild > 1)
 		Flush(Output());
@@ -538,7 +540,7 @@ STRPTR PrimWelcome(struct EvalCtx *ctx, struct SExpr *call)
 STRPTR PrimWorking(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR msg = (call->nchild >= 2) ? Eval(ctx, call->u.children[1]) : (STRPTR)"";
-	Printf("Working: %s\n", (ULONG)msg);
+	NILogPrintf("Working: %s\n", (ULONG)msg);
 	Flush(Output());
 	return msg;
 }
@@ -565,10 +567,10 @@ STRPTR PrimDebug(struct EvalCtx *ctx, struct SExpr *call)
 		else
 			val = Eval(ctx, arg);
 		if (i > 1)
-			Printf(" ");
-		Printf("%s", (ULONG)val);
+			NILogPrintf(" ");
+		NILogPrintf("%s", (ULONG)val);
 	}
-	Printf("\n");
+	NILogPrintf("\n");
 	return (STRPTR)"";
 }
 

@@ -4,6 +4,7 @@
 #include <proto/dos.h>
 
 #include "../lib/niapi.h"
+#include "nilog.h"
 
 extern struct Library *NewInstallBase;
 
@@ -15,20 +16,20 @@ void CmdList(void)
 
 	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
 	if (!NewInstallBase) {
-		Printf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
 		return;
 	}
 
 	iter = NI_OpenPackageList();
 	if (iter) {
-		Printf("%-20s %-10s %-20s %s\n",
+		NILogPrintf("%-20s %-10s %-20s %s\n",
 			(ULONG)(STRPTR)"NAME", (ULONG)(STRPTR)"VERSION",
 			(ULONG)(STRPTR)"INSTALLED", (ULONG)(STRPTR)"TRACKING");
 
 		while ((name = NI_NextPackageName(iter)) != NULL) {
 			struct NIPackageInfo info;
 			if (NI_GetPackageInfo(name, &info)) {
-				Printf("%-20s %-10s %-20s %s\n",
+				NILogPrintf("%-20s %-10s %-20s %s\n",
 					(ULONG)(STRPTR)info.Name, (ULONG)(STRPTR)info.Version,
 					(ULONG)(STRPTR)info.Installed,
 					(ULONG)(STRPTR)(info.Tracking == NI_TRACKING_PARTIAL ? "PARTIAL" : "complete"));
@@ -39,7 +40,7 @@ void CmdList(void)
 	}
 
 	if (count == 0)
-		Printf("No packages installed.\n");
+		NILogPrintf("No packages installed.\n");
 
 	{
 		APTR incIter = NI_OpenIncompleteList();
@@ -47,7 +48,7 @@ void CmdList(void)
 
 		if (incIter) {
 			while (NI_NextIncomplete(incIter, &inc))
-				Printf("  [INSTALL INTERRUPTED] %s: %s (%lu item(s) recorded)\n",
+				NILogPrintf("  [INSTALL INTERRUPTED] %s: %s (%lu item(s) recorded)\n",
 					(ULONG)(STRPTR)inc.Name,
 					(ULONG)(STRPTR)(inc.Status == NI_INCOMPLETE_ABORTED ? "aborted" : "never completed"),
 					(ULONG)inc.EntryCount);

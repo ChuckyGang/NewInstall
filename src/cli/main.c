@@ -25,6 +25,7 @@
 
 #include "../lib/niapi.h"
 #include "../version.h"
+#include "nilog.h"
 
 struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
@@ -44,11 +45,11 @@ static void printVersion(void)
 {
 	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
 	if (!NewInstallBase) {
-		Printf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
 		return;
 	}
 
-	Printf("%s: library version %lu\n",
+	NILogPrintf("%s: library version %lu\n",
 		(ULONG)(STRPTR)NEWINSTALL_LIBNAME, (ULONG)NI_GetLibraryVersion());
 
 	CloseLibrary(NewInstallBase);
@@ -61,20 +62,20 @@ static void printVersion(void)
  * about whether a fresh build actually took effect. */
 static void PrintBuildStamp(void)
 {
-	Printf("%s - built %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
+	NILogPrintf("%s - built %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
 	Flush(Output());
 }
 
 static void printUsage(void)
 {
-	Printf("%s - %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
-	Printf("Usage:\n");
-	Printf("  NewInstall VERSION\n");
-	Printf("  NewInstall LIST\n");
-	Printf("  NewInstall INFO <package>\n");
-	Printf("  NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
-	Printf("  NewInstall VERIFY [REBUILDINDEX]\n");
-	Printf("  NewInstall <script>          (run an Installer-language script)\n");
+	NILogPrintf("%s - %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
+	NILogPrintf("Usage:\n");
+	NILogPrintf("  NewInstall VERSION\n");
+	NILogPrintf("  NewInstall LIST\n");
+	NILogPrintf("  NewInstall INFO <package>\n");
+	NILogPrintf("  NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
+	NILogPrintf("  NewInstall VERIFY [REBUILDINDEX]\n");
+	NILogPrintf("  NewInstall <script>          (run an Installer-language script)\n");
 }
 
 static BOOL IsArgSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -199,13 +200,13 @@ static void CheckIncompleteInstalls(void)
 				es.es_GadgetFormat = (STRPTR)"Yes|No";
 				rollback = EasyRequestArgs(NULL, &es, NULL, NULL) != 0;
 			} else {
-				Printf("Incomplete install found: %s (%lu item(s) recorded) -- intuition.library unavailable, skipping.\n",
+				NILogPrintf("Incomplete install found: %s (%lu item(s) recorded) -- intuition.library unavailable, skipping.\n",
 					(ULONG)(STRPTR)inc.Name, (ULONG)inc.EntryCount);
 			}
 
 			if (rollback) {
 				NI_RollbackIncompleteByName(inc.Name);
-				Printf("%s: rolled back.\n", (ULONG)(STRPTR)inc.Name);
+				NILogPrintf("%s: rolled back.\n", (ULONG)(STRPTR)inc.Name);
 			}
 		}
 		NI_CloseIncompleteList(incIter);
@@ -239,7 +240,7 @@ static void dispatch(STRPTR args)
 		if (NextWord(&cursor, pkg, sizeof(pkg)))
 			CmdInfo(pkg);
 		else
-			Printf("Usage: NewInstall INFO <package>\n");
+			NILogPrintf("Usage: NewInstall INFO <package>\n");
 	} else if (WordEqCI(word, (STRPTR)"UNINSTALL")) {
 		char pkg[NI_MAX_NAME];
 		if (NextWord(&cursor, pkg, sizeof(pkg))) {
@@ -253,7 +254,7 @@ static void dispatch(STRPTR args)
 			}
 			CmdUninstall(pkg, flags);
 		} else {
-			Printf("Usage: NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
+			NILogPrintf("Usage: NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
 		}
 	} else if (WordEqCI(word, (STRPTR)"VERIFY")) {
 		char opt[16];
@@ -296,7 +297,7 @@ static ULONG g_workerDoneSig;
  * icon that was double-clicked alongside it (the script to run).
  *
  * A Workbench-launched process also has no console/Output() by default
- * (Printf() to it silently goes nowhere), so this opens one explicitly --
+ * (NILogPrintf() to it silently goes nowhere), so this opens one explicitly --
  * otherwise a real double-click "worked" internally but still looked
  * exactly like doing nothing, which is what was actually reported. */
 static void RunFromWorkbench(struct WBStartup *wb)
@@ -415,7 +416,7 @@ static void RunFromWorkbench(struct WBStartup *wb)
 	}
 
 	if (con) {
-		Printf("\nPress RETURN to close this window.\n");
+		NILogPrintf("\nPress RETURN to close this window.\n");
 		{
 			char buf[8];
 			Read(con, buf, sizeof(buf));

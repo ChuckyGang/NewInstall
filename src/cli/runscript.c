@@ -14,6 +14,8 @@
 #include "env.h"
 #include "userlevel_window.h"
 #include "../lib/niapi.h"
+#include "nilog.h"
+#include "../version.h"
 
 extern struct Library *NewInstallBase;
 
@@ -165,13 +167,13 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 
 	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
 	if (!NewInstallBase) {
-		Printf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
 		return;
 	}
 
 	lock = Lock(scriptPath, ACCESS_READ);
 	if (!lock) {
-		Printf("Cannot find script: %s\n", (ULONG)scriptPath);
+		NILogPrintf("Cannot find script: %s\n", (ULONG)scriptPath);
 		goto closeLib;
 	}
 
@@ -211,7 +213,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	if (!fh) {
 		if (dirLock) UnLock(dirLock);
 		FreeMem(buf, (ULONG)size + 1);
-		Printf("Cannot open script: %s\n", (ULONG)scriptPath);
+		NILogPrintf("Cannot open script: %s\n", (ULONG)scriptPath);
 		goto closeLib;
 	}
 	Read(fh, buf, size);
@@ -230,7 +232,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	FreeMem(buf, (ULONG)size + 1); /* fully tokenized into the arena by now, source no longer needed */
 
 	if (parser.error)
-		Printf("Warning: script has a syntax error -- running what parsed before it.\n");
+		NILogPrintf("Warning: script has a syntax error -- running what parsed before it.\n");
 
 	/* Prefer a launching icon's own APPNAME tooltype (real Installer.guide:
 	 * "Name of the application being installed... This MUST be given")
@@ -249,12 +251,31 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			pkgName[i] = appName[i];
 		pkgName[i] = '\0';
 	} else {
-		DerivePkgName(scriptPath, pkgName, sizeof(pkgName));
+		/* Derive from the directory's REAL on-disk name, not the path as
+		 * typed: "installer amiga:install/delitracker_ii/..." otherwise
+		 * registers the package as "delitracker_ii" while the icon launch
+		 * of the same archive registers "DeliTracker_II". */
+		char canon[NI_MAX_PATH];
+		BOOL haveCanon = FALSE;
+		if (dirLock && NameFromLock(dirLock, (STRPTR)canon, sizeof(canon))) {
+			ULONG n = 0;
+			while (canon[n]) n++;
+			if (n > 0 && n < sizeof(canon) - 2) {
+				canon[n++] = '/'; canon[n++] = 'x'; canon[n] = '\0';   /* a dummy leaf */
+				haveCanon = TRUE;
+			}
+		}
+		DerivePkgName(haveCanon ? (STRPTR)canon : scriptPath, pkgName, sizeof(pkgName));
+	}
+
+	if (NILogOpen(pkgName)) {
+		NILogOnly("NewInstall %s transcript\nscript:  %s\npackage: %s\n\n",
+			(ULONG)(STRPTR)NewInstall_BuildStamp, (ULONG)scriptPath, (ULONG)(STRPTR)pkgName);
 	}
 
 	env = ArenaAlloc(&arena, sizeof(struct NIEnv));
 	if (!env) {
-		Printf("Cannot allocate environment for %s\n", (ULONG)(STRPTR)pkgName);
+		NILogPrintf("Cannot allocate environment for %s\n", (ULONG)(STRPTR)pkgName);
 		ArenaFree(&arena);
 		goto closeLib;
 	}
@@ -357,7 +378,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		 * real install. */
 		ulr = ShowUserLevelWindow(defaultLevel, &chosenLevel);
 		if (ulr == USERLEVEL_ABORTED) {
-			Printf("%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
+			NILogPrintf("%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
 			ArenaFree(&arena);
 			goto closeLib;
 		}
@@ -443,12 +464,12 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 
 	ctx.session = NI_BeginInstall((STRPTR)pkgName, (STRPTR)"", scriptPath);
 	if (!ctx.session) {
-		Printf("Cannot begin install session for %s\n", (ULONG)(STRPTR)pkgName);
+		NILogPrintf("Cannot begin install session for %s\n", (ULONG)(STRPTR)pkgName);
 		ArenaFree(&arena);
 		goto closeLib;
 	}
 
-	Printf("Installing %s...\n", (ULONG)(STRPTR)pkgName);
+	NILogPrintf("Installing %s...\n", (ULONG)(STRPTR)pkgName);
 	for (i = 0; i < count && !ctx.done; i++) {
 		Eval(&ctx, program[i]);
 		if (ctx.lastFailed) {
@@ -467,7 +488,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * displayed" regardless of (quiet) -- only the generic "done with
 	 * installation" report below is what (quiet) skips. */
 	if (ctx.exitMessage) {
-		Printf("%s\n", (ULONG)ctx.exitMessage);
+		NILogPrintf("%s\n", (ULONG)ctx.exitMessage);
 		Flush(Output());
 	}
 
@@ -479,9 +500,9 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		 * should stay tracked. */
 		if (NI_CommitInstall(ctx.session)) {
 			if (!ctx.exitQuiet)
-				Printf("%s installed.\n", (ULONG)(STRPTR)pkgName);
+				NILogPrintf("%s installed.\n", (ULONG)(STRPTR)pkgName);
 		} else {
-			Printf("Warning: %s ran, but the manifest failed to commit.\n", (ULONG)(STRPTR)pkgName);
+			NILogPrintf("Warning: %s ran, but the manifest failed to commit.\n", (ULONG)(STRPTR)pkgName);
 		}
 	} else {
 		/* Per the user's own explicit direction: an abort (whether from
@@ -514,13 +535,14 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			rollback = EasyRequestArgs(NULL, &es, NULL, NULL) != 0;
 			CloseLibrary(IntuitionBase);
 		}
+		NILogOnly("[rollback requester] -> %s\n", (ULONG)(STRPTR)(rollback ? "Yes" : "No"));
 
 		if (rollback) {
 			NI_RollbackAbortedInstall(ctx.session);
-			Printf("%s installation aborted -- rolled back.\n", (ULONG)(STRPTR)pkgName);
+			NILogPrintf("%s installation aborted -- rolled back.\n", (ULONG)(STRPTR)pkgName);
 		} else {
 			NI_AbortInstall(ctx.session);
-			Printf("%s installation aborted -- kept what was installed so far (LIST flags it; UNINSTALL %s reverts it).\n",
+			NILogPrintf("%s installation aborted -- kept what was installed so far (LIST flags it; UNINSTALL %s reverts it).\n",
 				(ULONG)(STRPTR)pkgName, (ULONG)(STRPTR)pkgName);
 		}
 	}
@@ -528,6 +550,9 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ArenaFree(&arena);
 
 closeLib:
+	if (NILogPath())
+		NILogPrintf("Log: %s\n", (ULONG)NILogPath());
+	NILogClose();
 	if (dirChanged)
 		UnLock(CurrentDir(oldDir));
 	CloseLibrary(NewInstallBase);

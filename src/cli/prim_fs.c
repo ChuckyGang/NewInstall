@@ -37,6 +37,7 @@
 #include "eval.h"
 #include "hunkscan.h"
 #include "../lib/niapi.h"
+#include "nilog.h"
 
 #define COPY_BUF_SIZE 4096
 
@@ -96,7 +97,7 @@ static VOID MaybeNoteNoSubfolder(struct EvalCtx *ctx, STRPTR destDir)
 		ctx->notedNoSubfolderDest = (STRPTR)remember;
 	}
 
-	Printf("Note: this places files directly into %s -- no new subdirectory created.\n", (ULONG)destDir);
+	NILogPrintf("Note: this places files directly into %s -- no new subdirectory created.\n", (ULONG)destDir);
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 	if (IntuitionBase) {
@@ -510,7 +511,7 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
-		Printf("copyfiles (all) failed: cannot open source directory %s\n", (ULONG)srcDir);
+		NILogPrintf("copyfiles (all) failed: cannot open source directory %s\n", (ULONG)srcDir);
 		return;
 	}
 
@@ -553,7 +554,7 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 					 * failed partway through (e.g. destination full,
 					 * source file vanished) gave zero indication
 					 * anything was wrong, looking identical to success. */
-					Printf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+					NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
 			}
 		}
 	}
@@ -605,7 +606,7 @@ static VOID MaybeCopySidecarIcon(struct EvalCtx *ctx, STRPTR srcPath, STRPTR dst
 			NI_RecordFile(ctx->session, (STRPTR)dstInfo,
 				IsSharedLocation((STRPTR)dstInfo) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
 		else
-			Printf("copyfiles failed to copy icon: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcInfo, (ULONG)(STRPTR)dstInfo, err);
+			NILogPrintf("copyfiles failed to copy icon: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcInfo, (ULONG)(STRPTR)dstInfo, err);
 	}
 }
 
@@ -648,7 +649,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
-		Printf("copyfiles (pattern) failed: cannot open source directory %s\n", (ULONG)srcDir);
+		NILogPrintf("copyfiles (pattern) failed: cannot open source directory %s\n", (ULONG)srcDir);
 		return;
 	}
 
@@ -708,7 +709,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 					 * zero indication anything was wrong (found via a
 					 * real DiskSalv4 run that reported no errors at all
 					 * yet never actually copied the program). */
-					Printf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
+					NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
 				}
 			}
 		}
@@ -803,7 +804,7 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 	}
 	if (!VolumeExists(destDir)) {
-		Printf("copyfiles failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
+		NILogPrintf("copyfiles failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
 		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
@@ -830,7 +831,7 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 	{
 		LONG err;
 		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
-			Printf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
+			NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
 			ctx->lastFailed = TRUE;
 			return (STRPTR)"";
 		}
@@ -868,7 +869,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 	}
 	if (!VolumeExists(destDir)) {
-		Printf("copylib failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
+		NILogPrintf("copylib failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
 		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
@@ -896,7 +897,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	{
 		LONG err;
 		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
-			Printf("copylib failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
+			NILogPrintf("copylib failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
 			ctx->lastFailed = TRUE;
 			return (STRPTR)"";
 		}
@@ -920,7 +921,7 @@ STRPTR PrimRename(struct EvalCtx *ctx, struct SExpr *call)
 	}
 
 	if (!Rename(oldPath, newPath)) {
-		Printf("rename failed: %s -> %s\n", (ULONG)oldPath, (ULONG)newPath);
+		NILogPrintf("rename failed: %s -> %s\n", (ULONG)oldPath, (ULONG)newPath);
 		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
@@ -987,7 +988,7 @@ STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call)
 
 	fh = Open(dst, MODE_NEWFILE);
 	if (!fh) {
-		Printf("textfile failed: %s\n", (ULONG)dst);
+		NILogPrintf("textfile failed: %s\n", (ULONG)dst);
 		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}

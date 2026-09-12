@@ -757,18 +757,35 @@ STRPTR PrimGetdevice(struct EvalCtx *ctx, struct SExpr *call)
 	lock = Lock(path, ACCESS_READ);
 	if (lock) {
 		struct FileLock *fl = (struct FileLock *)BADDR(lock);
-		if (fl && fl->fl_Volume) {
-			struct DeviceList *dl = (struct DeviceList *)BADDR(fl->fl_Volume);
-			UBYTE *bname = (UBYTE *)BADDR(dl->dl_Name);
-			if (bname) {
-				char *out = ArenaAlloc(ctx->arena, (ULONG)bname[0] + 1);
-				if (out) {
-					ULONG i;
-					for (i = 0; i < bname[0]; i++)
-						out[i] = bname[1 + i];
-					out[i] = '\0';
-					result = (STRPTR)out;
+		UBYTE *bname = NULL;
+
+		/* Real Installer returns the DEVICE name ("DH0", "RAM"), not the
+		 * volume label ("Workbench3.1", "Ram Disk"): DeliTracker II tests
+		 * `(= "RAM" (getdevice "T:"))`.  The device node is the DLT_DEVICE
+		 * DosList entry served by the same handler port as the lock. */
+		if (fl && fl->fl_Task) {
+			struct DosList *dl = LockDosList(LDF_DEVICES | LDF_READ);
+			while ((dl = NextDosEntry(dl, LDF_DEVICES)) != NULL) {
+				if (dl->dol_Task == fl->fl_Task) {
+					bname = (UBYTE *)BADDR(dl->dol_Name);
+					break;
 				}
+			}
+			UnLockDosList(LDF_DEVICES | LDF_READ);
+		}
+		/* fallback: the volume name (what this used to return) */
+		if (!bname && fl && fl->fl_Volume) {
+			struct DeviceList *vol = (struct DeviceList *)BADDR(fl->fl_Volume);
+			bname = (UBYTE *)BADDR(vol->dl_Name);
+		}
+		if (bname) {
+			char *out = ArenaAlloc(ctx->arena, (ULONG)bname[0] + 1);
+			if (out) {
+				ULONG i;
+				for (i = 0; i < bname[0]; i++)
+					out[i] = bname[1 + i];
+				out[i] = '\0';
+				result = (STRPTR)out;
 			}
 		}
 		UnLock(lock);

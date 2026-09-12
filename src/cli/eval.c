@@ -9,6 +9,7 @@
 #include <proto/dos.h>
 
 #include "eval.h"
+#include "nilog.h"
 
 /* prim_fs.c */
 extern STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call);
@@ -400,8 +401,17 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 	name = call->u.children[0]->u.text;
 
 	for (i = 0; PrimTable[i].name; i++) {
-		if (StrEqCI(PrimTable[i].name, name))
-			return PrimTable[i].handler(ctx, call);
+		if (StrEqCI(PrimTable[i].name, name)) {
+			STRPTR r = PrimTable[i].handler(ctx, call);
+			/* transcript: what every question was answered with */
+			if ((name[0] == 'a' || name[0] == 'A') && (name[1] == 's' || name[1] == 'S') &&
+			    (name[2] == 'k' || name[2] == 'K')) {
+				STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
+				NILogOnly("[%s] %s -> \"%s\"\n", (ULONG)name,
+					(ULONG)(STRPTR)(prompt ? prompt : (STRPTR)""), (ULONG)r);
+			}
+			return r;
+		}
 	}
 
 	for (i = 0; i < ctx->nprocs; i++) {
@@ -417,7 +427,7 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 	if (EnvHas(ctx->env, name))
 		return EvalStringSubst(ctx, call);
 
-	Printf("Unknown primitive: %s\n", (ULONG)name);
+	NILogPrintf("Unknown primitive: %s\n", (ULONG)name);
 	return (STRPTR)"";
 }
 

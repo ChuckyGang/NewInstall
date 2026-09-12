@@ -4,6 +4,7 @@
 #include <proto/dos.h>
 
 #include "../lib/niapi.h"
+#include "nilog.h"
 
 extern struct Library *NewInstallBase;
 
@@ -15,7 +16,7 @@ void CmdVerify(BOOL rebuildIndex)
 
 	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
 	if (!NewInstallBase) {
-		Printf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
 		return;
 	}
 
@@ -24,12 +25,12 @@ void CmdVerify(BOOL rebuildIndex)
 		while ((name = NI_NextPackageName(iter)) != NULL) {
 			struct NIPackageInfo info;
 			if (NI_GetPackageInfo(name, &info) && info.Tracking == NI_TRACKING_PARTIAL)
-				Printf("  [PARTIAL TRACKING] %s: %s\n", (ULONG)name, (ULONG)(STRPTR)info.Notes);
+				NILogPrintf("  [PARTIAL TRACKING] %s: %s\n", (ULONG)name, (ULONG)(STRPTR)info.Notes);
 			count++;
 		}
 		NI_ClosePackageList(iter);
 	}
-	Printf("%lu package(s) found.\n", (ULONG)count);
+	NILogPrintf("%lu package(s) found.\n", (ULONG)count);
 
 	{
 		APTR incIter = NI_OpenIncompleteList();
@@ -38,7 +39,7 @@ void CmdVerify(BOOL rebuildIndex)
 
 		if (incIter) {
 			while (NI_NextIncomplete(incIter, &inc)) {
-				Printf("  [INSTALL INTERRUPTED] %s: %s (%lu item(s) recorded)\n",
+				NILogPrintf("  [INSTALL INTERRUPTED] %s: %s (%lu item(s) recorded)\n",
 					(ULONG)(STRPTR)inc.Name,
 					(ULONG)(STRPTR)(inc.Status == NI_INCOMPLETE_ABORTED ? "aborted" : "never completed"),
 					(ULONG)inc.EntryCount);
@@ -47,15 +48,15 @@ void CmdVerify(BOOL rebuildIndex)
 			NI_CloseIncompleteList(incIter);
 		}
 		if (incCount)
-			Printf("%lu incomplete install(s) found -- see docs/MANIFEST-FORMAT.md.\n", (ULONG)incCount);
+			NILogPrintf("%lu incomplete install(s) found -- see docs/MANIFEST-FORMAT.md.\n", (ULONG)incCount);
 	}
 
 	if (rebuildIndex) {
-		Printf("Rebuilding index...\n");
+		NILogPrintf("Rebuilding index...\n");
 		if (NI_RebuildIndex())
-			Printf("Done.\n");
+			NILogPrintf("Done.\n");
 		else
-			Printf("Failed to rebuild index/files.idx.\n");
+			NILogPrintf("Failed to rebuild index/files.idx.\n");
 	}
 
 	CloseLibrary(NewInstallBase);
