@@ -23,7 +23,7 @@ CCFLAGS = -g -MP -MMD -m68000 -O2 -nostdlib \
           -Wextra -Wno-unused-function -Wno-volatile-register-var \
           -Wno-int-conversion -Wno-incompatible-pointer-types \
           -DNO_INLINE_STDARG \
-          -fomit-frame-pointer -fno-tree-loop-distribution \
+          -fomit-frame-pointer -fno-tree-loop-distribute-patterns -fno-builtin \
           -fno-exceptions -ffunction-sections -fdata-sections \
           -Isrc -I$(SDKDIR)
 
