@@ -8,7 +8,7 @@
 # Override paths from the command line if needed, e.g.:
 #   make BARTMAN=/path/to/bartman/bin/linux
 
-BARTMAN ?= /home/john/.vscode/extensions/bartmanabyss.amiga-debug-1.8.2/bin/linux
+BARTMAN ?= $(lastword $(sort $(wildcard $(HOME)/.vscode/extensions/bartmanabyss.amiga-debug-*/bin/linux)))
 
 library = out/newinstall.library
 program = out/NewInstall
@@ -61,6 +61,9 @@ cli_c_obj     := $(addprefix obj/cli/,$(patsubst src/cli/%.c,%.o,$(cli_src_c)))
 cli_support_obj := obj/cli/niapi_stubs.o obj/cli/build.o obj/cli/gcc8_c_support.o obj/cli/gcc8_a_support.o
 cli_obj       := $(cli_c_obj) $(cli_support_obj)
 
+# Kickstart ROM for the fs-uae test boots; override with make KICKSTART=...
+KICKSTART ?= $(HOME)/amiga/roms/kick31.rom
+
 .PHONY: all clean test-boot deploy
 
 all: $(library) $(program)
@@ -74,11 +77,11 @@ all: $(library) $(program)
 # F5 debug launch (.vscode/launch.json), which boots the bare Kickstart
 # ROM and skips Workbench/SetPatch entirely.
 # --- Amiberry test disk -----------------------------------------------------
-# Config "Dev - Install.uae": DH0: = $(TESTDISK) (John's fresh WB3.1 install),
-# DH1: = out/, Amiga: = /mnt/share/Amiga.  C:installer on the disk is this
+# Config "Dev - Install.uae": DH0: = $(TESTDISK) (a fresh WB3.1 install),
+# DH1: = out/, Amiga: = a share with Amiga software.  C:installer on the disk is this
 # build's CLI (so archive icons launch it); the library goes to LIBS: and
 # needs a reboot to be picked up (resident library).
-TESTDISK ?= /home/john/Amiberry/HardDrives/WB31-Install
+TESTDISK ?= $(HOME)/Amiberry/HardDrives/WB31-Install
 
 deploy: $(library) $(program)
 	cp $(library) $(TESTDISK)/Libs/NewInstall.library
@@ -86,7 +89,8 @@ deploy: $(library) $(program)
 	@echo "deployed to $(TESTDISK) - reboot Amiberry if the library changed"
 
 test-boot: $(library) $(program)
-	fs-uae test/wb31-boot.fs-uae
+	fs-uae test/wb31-boot.fs-uae --kickstart_file="$(KICKSTART)" \
+		--hard_drive_0="$(CURDIR)/baseline" --hard_drive_1="$(CURDIR)"
 
 $(library): $(library).elf
 	$(info Elf2Hunk $@)

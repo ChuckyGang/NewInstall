@@ -8,7 +8,7 @@
             "name": "Amiga 1200",
             "config": "A1200",
             "program": "${workspaceFolder}/out/NewInstall",
-            "kickstart": "/home/john/amiga/roms/kick31.rom",
+            "kickstart": "${config:amiga.rom-paths.A1200}",
             "emuargs": [
                 "--pointer_integration=1",
                 "--governor_warning=0",

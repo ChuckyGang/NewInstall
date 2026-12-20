@@ -1,6 +1,6 @@
 # NewInstall corpus compatibility report (185 scripts)
 
-Generated 2026-07-21 against /mnt/share/Amiga/Install after the
+Generated 2026-07-21 against a local corpus of Installer scripts after the
 lisp-handling audit fixes. 'FIXED TONIGHT' = the script uses a
 language feature that was broken/missing before tonight's changes
 and works now (static analysis; live testing still recommended).
