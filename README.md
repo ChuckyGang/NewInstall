@@ -2,7 +2,7 @@
 
 ## Download
 
-**[Latest build](https://github.com/ChuckyGang/NewInstall/releases/latest)** — including the executable and library. Click **Assets** on that page to see the downloadable files.
+**[Latest build](https://github.com/ChuckyGang/NewInstall)** — including the executable and library. Click **Releases** on that page, then **Assets**, to see the downloadable files.
 
 ---
 
