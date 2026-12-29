@@ -41,6 +41,20 @@
 #define SU_LINE_MAX 256
 #define SU_MARKER_LINE_MAX 80
 
+/* Keywords and names may be written in capitals too, (QUIET) for example. */
+static BOOL StrEqCI(STRPTR a, STRPTR b)
+{
+	for (;;) {
+		char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+		char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+		if (ca != cb)
+			return FALSE;
+		if (!*a)
+			return TRUE;
+		a++; b++;
+	}
+}
+
 static BOOL StrEq(STRPTR a, STRPTR b)
 {
 	while (*a && *a == *b) { a++; b++; }
@@ -275,7 +289,7 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 
 		if (child->type != SX_LIST || child->nchild < 1 ||
 		    child->u.children[0]->type != SX_SYMBOL ||
-		    !StrEq(child->u.children[0]->u.text, (STRPTR)"command"))
+		    !StrEqCI(child->u.children[0]->u.text, (STRPTR)"command"))
 			continue;
 
 		for (j = 1; j < child->nchild; j++) {

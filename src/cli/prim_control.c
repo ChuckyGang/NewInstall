@@ -86,10 +86,18 @@ STRPTR PrimDelopts(struct EvalCtx *ctx, struct SExpr *call)
 	return (STRPTR)"";
 }
 
-static BOOL StrEq(STRPTR a, STRPTR b)
+/* Keywords and names may be written in capitals too, (QUIET) for example. */
+static BOOL StrEqCI(STRPTR a, STRPTR b)
 {
-	while (*a && *a == *b) { a++; b++; }
-	return *a == *b;
+	for (;;) {
+		char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+		char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+		if (ca != cb)
+			return FALSE;
+		if (!*a)
+			return TRUE;
+		a++; b++;
+	}
 }
 
 /* Per the real, public Installer.guide's "cs_exit" node: "(exit
@@ -120,7 +128,7 @@ STRPTR PrimExit(struct EvalCtx *ctx, struct SExpr *call)
 			STRPTR s;
 			if (child->type == SX_LIST && child->nchild == 1 &&
 			    child->u.children[0]->type == SX_SYMBOL &&
-			    StrEq(child->u.children[0]->u.text, (STRPTR)"quiet"))
+			    StrEqCI(child->u.children[0]->u.text, (STRPTR)"quiet"))
 				continue; /* the (quiet) flag itself, not message text */
 			s = Eval(ctx, child);
 			while (*s && pos < 1023)
@@ -209,11 +217,11 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 		STRPTR s;
 		if (child->type == SX_LIST && child->nchild == 1 &&
 		    child->u.children[0]->type == SX_SYMBOL &&
-		    StrEq(child->u.children[0]->u.text, (STRPTR)"all"))
+		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"all"))
 			continue; /* the (all) flag itself, not message text */
 		if (child->type == SX_LIST && child->nchild >= 1 &&
 		    child->u.children[0]->type == SX_SYMBOL &&
-		    StrEq(child->u.children[0]->u.text, (STRPTR)"help"))
+		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"help"))
 			continue; /* goes behind the Help button */
 		s = Eval(ctx, child);
 		while (*s && pos < 2047)

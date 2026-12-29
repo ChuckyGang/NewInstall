@@ -219,9 +219,8 @@ static BOOL StrEq(STRPTR a, STRPTR b)
 /* Case-insensitive: real Installer scripts write these operator/logical
  * keywords in both cases (confirmed via corpus survey -- e.g. `AND` and
  * `and`, `BITAND` and `bitand`, `IN` and `in` all appear in real
- * scripts). Used for primitive-name AND user-defined-procedure-name
- * dispatch in EvalCall below; FindKeywordArg's keyword matching is
- * unaffected (scripts consistently use lowercase there). */
+ * scripts). Used for statements, procedures and the parameters inside
+ * a statement (codesets.library's installer ends with `(QUIET)'). */
 static BOOL StrEqCI(STRPTR a, STRPTR b)
 {
 	for (;;) {
@@ -557,7 +556,7 @@ STRPTR FindKeywordArg(struct EvalCtx *ctx, struct SExpr *call, STRPTR keyword)
 		struct SExpr *child = call->u.children[i];
 		if (child->type == SX_LIST && child->nchild >= 2 &&
 			child->u.children[0]->type == SX_SYMBOL &&
-			StrEq(child->u.children[0]->u.text, keyword)) {
+			StrEqCI(child->u.children[0]->u.text, keyword)) {
 			if (child->nchild == 2)
 				return Eval(ctx, child->u.children[1]);
 			{
@@ -586,7 +585,7 @@ BOOL FindFlag(struct SExpr *call, STRPTR keyword)
 		struct SExpr *child = call->u.children[i];
 		if (child->type == SX_LIST && child->nchild >= 1 &&
 			child->u.children[0]->type == SX_SYMBOL &&
-			StrEq(child->u.children[0]->u.text, keyword))
+			StrEqCI(child->u.children[0]->u.text, keyword))
 			return TRUE;
 	}
 	return FALSE;
@@ -600,7 +599,7 @@ BOOL ConfirmWanted(struct EvalCtx *ctx, struct SExpr *call)
 		char need = '2';
 		if (child->type != SX_LIST || child->nchild < 1 ||
 		    child->u.children[0]->type != SX_SYMBOL ||
-		    !StrEq(child->u.children[0]->u.text, (STRPTR)"confirm"))
+		    !StrEqCI(child->u.children[0]->u.text, (STRPTR)"confirm"))
 			continue;
 		if (child->nchild > 1) {
 			struct SExpr *arg = child->u.children[1];

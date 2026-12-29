@@ -78,11 +78,6 @@ static LONG ParseNum(STRPTR s)
 	return neg ? -v : v;
 }
 
-static BOOL StrEq(STRPTR a, STRPTR b)
-{
-	while (*a && *a == *b) { a++; b++; }
-	return *a == *b;
-}
 
 static BOOL StrEqCI(STRPTR a, STRPTR b)
 {
@@ -107,7 +102,7 @@ static struct SExpr *FindKeywordList(struct SExpr *call, STRPTR keyword)
 		struct SExpr *child = call->u.children[i];
 		if (child->type == SX_LIST && child->nchild >= 1 &&
 			child->u.children[0]->type == SX_SYMBOL &&
-			StrEq(child->u.children[0]->u.text, keyword))
+			StrEqCI(child->u.children[0]->u.text, keyword))
 			return child;
 	}
 	return NULL;

@@ -27,10 +27,18 @@
 
 #define MAX_TOOLTYPES 32
 
-static BOOL StrEq(STRPTR a, STRPTR b)
+/* Keywords and names may be written in capitals too, (QUIET) for example. */
+static BOOL StrEqCI(STRPTR a, STRPTR b)
 {
-	while (*a && *a == *b) { a++; b++; }
-	return *a == *b;
+	for (;;) {
+		char ca = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a;
+		char cb = (*b >= 'a' && *b <= 'z') ? (char)(*b - 32) : *b;
+		if (ca != cb)
+			return FALSE;
+		if (!*a)
+			return TRUE;
+		a++; b++;
+	}
 }
 
 static ULONG ToolTypeKeyLen(STRPTR tt)
@@ -135,7 +143,7 @@ STRPTR PrimTooltype(struct EvalCtx *ctx, struct SExpr *call)
 			continue;
 		kw = child->u.children[0]->u.text;
 
-		if (StrEq(kw, (STRPTR)"settooltype")) {
+		if (StrEqCI(kw, (STRPTR)"settooltype")) {
 			val = Eval(ctx, child->u.children[1]);
 			keyLen = ToolTypeKeyLen(val);
 			for (j = 0; j < origCount; j++) {
@@ -144,7 +152,7 @@ STRPTR PrimTooltype(struct EvalCtx *ctx, struct SExpr *call)
 			}
 			if (newCount < MAX_TOOLTYPES)
 				newArray[newCount++] = CopyToArena(ctx->arena, val);
-		} else if (StrEq(kw, (STRPTR)"deltooltype")) {
+		} else if (StrEqCI(kw, (STRPTR)"deltooltype")) {
 			val = Eval(ctx, child->u.children[1]);
 			keyLen = ToolTypeKeyLen(val);
 			for (j = 0; j < origCount; j++) {
