@@ -90,6 +90,8 @@ static UBYTE penText, penHi, penLo, penFill, penHiText, penBack;
 
 static struct NIEnv *uiEnv;
 static char appNameBuf[80];
+/* Shows at a glance that this is not the original Installer. */
+#define TITLE_MARK "*NEW* "
 static char titleBase[NI_MAX_PATH];
 static char titleBuf[2][NI_MAX_PATH + 48];
 static UBYTE titleWhich;
@@ -1789,7 +1791,8 @@ BOOL UI_Open(STRPTR title)
 {
 	percent = -1;
 	abortAsked = FALSE;
-	Put(titleBase, 0, sizeof(titleBase), title);
+	Put(titleBase, Put(titleBase, 0, sizeof(titleBase), (STRPTR)TITLE_MARK),
+	    sizeof(titleBase), title);
 	appNameBuf[0] = '\0';
 
 	IntuitionBase = (struct IntuitionBase *)OpenLibrary((STRPTR)"intuition.library", 37);
