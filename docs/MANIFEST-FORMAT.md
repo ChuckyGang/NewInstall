@@ -74,7 +74,9 @@ Header fields:
   any other diagnostic text; empty in the common case.
 
 Entry types (`ENTRY TYPE=...`):
-- `DIR PATH="..."` — a directory created by `makedir`.
+- `DIR PATH="..."` — a directory made by this installation, or one that
+  another NewInstall record already lists. A directory that was simply there
+  before is not recorded, so uninstalling never deletes it.
 - `FILE PATH="..." SHARED=YES|NO [VERSION=n] SIZE=n CHECKSUM=n` — a file
   copied by `copyfiles`/`copylib`/`textfile`. `SHARED=YES` marks files that
   live in a commonly-shared location (`LIBS:`, `DEVS:`, `FONTS:`, etc.) and

@@ -37,6 +37,7 @@
 #include "eval.h"
 #include "hunkscan.h"
 #include "../lib/niapi.h"
+#include "../lib/manifest_io.h"
 #include "nilog.h"
 #include "ui.h"
 
@@ -165,6 +166,86 @@ static BOOL IsBareAssignRoot(STRPTR path)
 	while (*p)
 		p++;
 	return *(p - 1) == ':';
+}
+
+/* Drawers in the records of earlier installations, by their full names. */
+struct KnownDir { struct KnownDir *next; char path[1]; };
+static struct KnownDir *knownDirs;
+static BOOL knownRead;
+
+static BOOL FullName(STRPTR path, char *out, ULONG size)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR saved = me->pr_WindowPtr;
+	BPTR lock;
+	BOOL ok = FALSE;
+	me->pr_WindowPtr = (APTR)-1L;
+	lock = Lock(path, ACCESS_READ);
+	if (lock) {
+		ok = NameFromLock(lock, (STRPTR)out, size) != 0;
+		UnLock(lock);
+	}
+	me->pr_WindowPtr = saved;
+	return ok;
+}
+
+/* Reads the files themselves: the library's own calls leave out what an
+ * aborted installation left behind. */
+static VOID ReadKnownDirs(struct EvalCtx *ctx)
+{
+	static const char key[] = "ENTRY TYPE=DIR PATH=\"";
+	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+	BPTR dir = Lock((STRPTR)NI_PACKAGES_DIR, ACCESS_READ), fh;
+	char name[NI_MAX_PATH], line[NI_MAX_PATH + 40];
+
+	knownRead = TRUE;
+	if (fib && dir && Examine(dir, fib))
+		while (ExNext(dir, fib)) {
+			if (!NameFromLock(dir, (STRPTR)name, sizeof(name)) ||
+			    !AddPart((STRPTR)name, (STRPTR)fib->fib_FileName, sizeof(name)) ||
+			    !(fh = Open((STRPTR)name, MODE_OLDFILE)))
+				continue;               /* the one being written now is locked */
+			while (FGets(fh, (STRPTR)line, sizeof(line))) {
+				ULONG i = 0, n;
+				struct KnownDir *k;
+				while (key[i] && line[i] == key[i]) i++;
+				if (key[i]) continue;
+				for (n = i; line[n] && line[n] != '"'; n++) ;
+				line[n] = '\0';
+				if (!FullName((STRPTR)line + i, name, sizeof(name))) continue;
+				for (n = 0; name[n]; n++) ;
+				k = ArenaAlloc(ctx->arena, sizeof(struct KnownDir) + n);
+				if (!k) break;
+				for (i = 0; i <= n; i++) k->path[i] = name[i];
+				k->next = knownDirs;
+				knownDirs = k;
+			}
+			Close(fh);
+		}
+	if (dir) UnLock(dir);
+	if (fib) FreeDosObject(DOS_FIB, fib);
+}
+
+/* Uninstalling deletes the recorded drawers that are empty by then, so only
+ * those are recorded that an installation made: this one, the user for it, or
+ * an earlier one (installed again, or a drawer shared by two packages).  A
+ * drawer that was simply there, such as an empty SYS:Classes/Images, is not
+ * ours to delete. */
+static VOID RecordDir(struct EvalCtx *ctx, STRPTR path, BOOL created)
+{
+	char full[NI_MAX_PATH];
+	struct KnownDir *k;
+
+	if (IsBareAssignRoot(path)) return;
+	if (!created && FullName(path, full, sizeof(full))) {
+		created = UI_MadeDrawer((STRPTR)full);
+		if (!created) {
+			if (!knownRead) ReadKnownDirs(ctx);
+			for (k = knownDirs; k && !StrEqCI((STRPTR)k->path, (STRPTR)full); k = k->next) ;
+			created = k != NULL;
+		}
+	}
+	if (created) NI_RecordDir(ctx->session, path);
 }
 
 /* Files landing in one of these commonly-shared locations need
@@ -440,8 +521,7 @@ STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call)
 	if (FindFlag(call, (STRPTR)"infos"))
 		MaybeCreateDrawerIcon(ctx, path);
 
-	if (!IsBareAssignRoot(path))
-		NI_RecordDir(ctx->session, path);
+	RecordDir(ctx, path, lock != 0);
 	return path;
 }
 
@@ -479,28 +559,7 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
 		UnLock(lock);
 	if (wantInfos)
 		MaybeCreateDrawerIcon(ctx, destDir);
-	/* Recorded UNCONDITIONALLY, regardless of whether CreateDir() just
-	 * created this directory or it already existed -- matches
-	 * PrimMakedir's own established behavior (records even when the
-	 * directory already existed: "makedir itself never marks
-	 * lastFailed" on a pre-existing dir, and still calls NI_RecordDir
-	 * right after). Recording only on a FRESH CreateDir() (the first
-	 * version of this fix) still missed real cases: a real install's
-	 * destination directory had survived from an earlier, incompletely
-	 * uninstalled attempt (before the directory-recording fix existed
-	 * at all), so CreateDir() legitimately failed (already exists) and
-	 * the directory was STILL never recorded or removable. A directory
-	 * a package's files live in should always be tracked by that
-	 * package -- if some OTHER package still has files in it too,
-	 * DeleteFile() on it at uninstall time will just fail (non-empty),
-	 * already tolerated as a non-fatal "left behind" case, so this
-	 * doesn't risk removing a directory something else still needs.
-	 *
-	 * Exception: a bare "NAME:" root (see IsBareAssignRoot) is never
-	 * recorded regardless -- LIBS:/C:/S:/SYS: etc. always pre-exist and
-	 * are never this (or any) package's to remove. */
-	if (!IsBareAssignRoot(destDir))
-		NI_RecordDir(ctx->session, destDir);
+	RecordDir(ctx, destDir, lock != 0);
 
 	for (p = destDir; *p && pos < NI_MAX_PATH - 1; p++)
 		out[pos++] = *p;
@@ -626,8 +685,7 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 		UnLock(destLock);
 	if (wantInfos && top)
 		MaybeCreateDrawerIcon(ctx, destDir);
-	if (!IsBareAssignRoot(destDir))
-		NI_RecordDir(ctx->session, destDir);
+	RecordDir(ctx, destDir, destLock != 0);
 
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
@@ -764,8 +822,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 		UnLock(destLock);
 	if (wantInfos)
 		MaybeCreateDrawerIcon(ctx, destDir);
-	if (!IsBareAssignRoot(destDir))
-		NI_RecordDir(ctx->session, destDir);
+	RecordDir(ctx, destDir, destLock != 0);
 
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {

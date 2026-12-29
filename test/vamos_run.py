@@ -215,6 +215,35 @@ def main():
         run(["UNINSTALL", "rec"])
         results.append(("CREATEANSWER records answers", errs, [], out))
 
+    # drawers: one that was there before is not ours to delete, not even when
+    # it is empty; one that we made is, also after installing again.
+    if True:
+        d = os.path.join(SYS, "drw"); os.makedirs(d, exist_ok=True)
+        os.makedirs(os.path.join(SYS, "WasThere", "Empty"), exist_ok=True)
+        open(os.path.join(d, "a.txt"), "w").write("a")
+        open(os.path.join(d, "Install"), "w").write(
+            '(makedir "SYS:Ours")\n(makedir "SYS:WasThere")\n'
+            '(copyfiles (source "a.txt") (dest "SYS:WasThere/Empty"))\n'
+            '(copyfiles (source "a.txt") (dest "SYS:Ours/Sub"))\n(complete)\n')
+        errs = []
+        run(["sys:drw/Install"])
+        run(["sys:drw/Install"])
+        if not os.path.exists(os.path.join(SYS, "WasThere", "Empty", "a.txt")):
+            errs.append("nothing was installed")
+        rc, ll = run(["LIST"])
+        for n in pkg_names(ll):
+            if n in ("drw", "Install"):
+                rc, out = run(["UNINSTALL", n])
+        if not any("Errors: 0" in l for l in out):
+            errs.append("UNINSTALL: " + " | ".join(out[-4:]))
+        if not os.path.isdir(os.path.join(SYS, "WasThere", "Empty")):
+            errs.append("an empty drawer that was there before was deleted")
+        if os.path.exists(os.path.join(SYS, "WasThere", "Empty", "a.txt")):
+            errs.append("a.txt still there")
+        if os.path.exists(os.path.join(SYS, "Ours")):
+            errs.append("SYS:Ours, made by the installation, was left behind")
+        results.append(("only our own drawers are deleted", errs, [], out))
+
     # directory argument: installer given a DIRECTORY finds the install script
     # inside it (extensionless + looks-like-a-script), skipping decoys.
     if True:

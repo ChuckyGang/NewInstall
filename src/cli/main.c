@@ -41,6 +41,7 @@ extern void CmdList(void);
 extern void CmdInfo(STRPTR pkgName);
 extern void CmdUninstall(STRPTR pkgName, ULONG flags);
 extern void CmdVerify(BOOL rebuildIndex);
+extern BOOL CmdManage(VOID);
 
 static void printVersion(void)
 {
@@ -670,7 +671,7 @@ static void RunFromWorkbench(struct WBStartup *wb)
 		}
 
 		RunScript((STRPTR)path, appName, language, userLevel);
-	} else {
+	} else if (!CmdManage()) {
 		NILogConsole(TRUE);
 		PrintBuildStamp();
 		printVersion();

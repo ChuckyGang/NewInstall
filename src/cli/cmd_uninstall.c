@@ -88,16 +88,10 @@ static VOID ListLeftovers(STRPTR pkgName)
 	Close(fh);
 }
 
-void CmdUninstall(STRPTR pkgName, ULONG flags)
+/* Uninstalls and logs it; the library is open.  FALSE: nothing was done. */
+BOOL UninstallPackage(STRPTR pkgName, ULONG flags, struct NIUninstallReport *report)
 {
-	struct NIUninstallReport report;
-	LONG ok;
-
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		return;
-	}
+	BOOL ok;
 
 	{
 		char tag[80]; ULONG i = 0; STRPTR p;
@@ -109,28 +103,37 @@ void CmdUninstall(STRPTR pkgName, ULONG flags)
 	NILogPrintf(flags & NIUF_DRYRUN ? (STRPTR)"Pretend-uninstalling %s...\n" : (STRPTR)"Uninstalling %s...\n",
 		(ULONG)pkgName);
 
-	ok = NI_UninstallPackage(pkgName, flags, &report);
+	ok = NI_UninstallPackage(pkgName, flags, report) != 0;
 	if (!ok) {
 		NILogPrintf("Failed: no such package, or an unrecoverable error.\n");
 	} else {
 		NILogPrintf("Removed: %lu  Kept (still in use): %lu  Errors: %lu\n",
-			(ULONG)report.FilesRemoved, (ULONG)report.FilesKept, (ULONG)report.Errors);
-		if (report.Errors)
+			(ULONG)report->FilesRemoved, (ULONG)report->FilesKept, (ULONG)report->Errors);
+		if (report->Errors)
 			ListLeftovers(pkgName);
-		if (report.FilesModified)
-			/* Note: the package's manifest is archived either way (see
-			 * api_uninstall.c) -- there's no "run UNINSTALL FORCE
-			 * afterward" recovery once this message has already been
-			 * printed, since the package is no longer tracked past this
-			 * point. FORCE only has an effect when given on THIS same
-			 * run (include it upfront to remove modified files too). */
+		if (report->FilesModified)
+			/* The record is archived either way, so FORCE has to be given
+			 * on this same run to remove modified files too. */
 			NILogPrintf("Modified since install, left behind (untracked): %lu\n",
-				(ULONG)report.FilesModified);
+				(ULONG)report->FilesModified);
 	}
 
 	if (NILogPath())
 		NILogPrintf("Log: %s\n", (ULONG)NILogPath());
 	NILogClose();
+	return ok;
+}
+
+void CmdUninstall(STRPTR pkgName, ULONG flags)
+{
+	struct NIUninstallReport report;
+
+	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
+	if (!NewInstallBase) {
+		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		return;
+	}
+	UninstallPackage(pkgName, flags, &report);
 	CloseLibrary(NewInstallBase);
 	NewInstallBase = NULL;
 }

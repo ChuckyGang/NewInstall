@@ -49,6 +49,9 @@ NewInstall VERIFY [REBUILDINDEX]           flag interrupted installs, rebuild th
 NewInstall VERSION
 ```
 
+Started from Workbench without a script, NewInstall shows a list of the
+software it has installed, with an **Info...** and an **Uninstall...** button.
+
 `<script>` is a real Installer-language script — the same LISP-like
 `(copyfiles ...)`/`(copylib ...)`/`(tooltype ...)`/`(startup ...)`/etc.
 language Aminet-era archives ship, interpreted from scratch by this

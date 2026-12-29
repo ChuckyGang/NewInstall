@@ -51,11 +51,13 @@ struct GfxBase *GfxBase;
 #define ID_ABOUT   19
 #define ID_BACK    20
 #define ID_MORE    21
+#define ID_INFO    22
+#define ID_REMOVE  23
 #define ID_ITEM    100   /* + index */
 
 #define MAX_ITEMS  32
 #define PAGE_GADS  (MAX_ITEMS + 10)
-#define MAX_LINES  400
+#define MAX_LINES  2000
 
 struct Frame {
 	WORD hi[10], lo[10];
@@ -86,7 +88,7 @@ static struct TextFont *font, *ownFont, *labelFont;
 static struct TextAttr fontAttr;
 static struct RastPort *rp;              /* window, or the open requester */
 static WORD W, H, fh, borT, bh;
-static UBYTE penText, penHi, penLo, penFill, penHiText, penBack;
+static UBYTE penText, penHi, penLo, penFill, penHiText, penBack, penFillText;
 
 static struct NIEnv *uiEnv;
 static char appNameBuf[80];
@@ -563,29 +565,24 @@ static BOOL ConfirmAbort(VOID)
 /* --- help -------------------------------------------------------------- */
 
 /* Shows text page by page; the caller redraws its own page afterwards. */
-static VOID HelpScreen(STRPTR subject, STRPTR text)
+static VOID TextScreen(STRPTR head, STRPTR text, STRPTR leave)
 {
-	char head[96];
 	struct Ev ev;
 	WORD boxT, boxH, perPage, y, w = (WORD)((W3() - 2) / 2);
 	UWORD total, first = 0, i;
-	ULONG p = Put(head, 0, sizeof(head), (STRPTR)"Help with ");
-
-	Put(head, p, sizeof(head), subject);
-	if (!text || !text[0]) text = (STRPTR)"There is no help for this step.";
 	boxT = (WORD)(TopY() + fh + 1);
 	boxH = (WORD)(RowY(0) - 2 - boxT);
 	perPage = (WORD)((boxH - 2) / (fh + 1));
 	for (;;) {
 		PageNew();
-		Centred((STRPTR)head, 0, W, TopY(), boxT, FALSE);
+		Centred(head, 0, W, TopY(), boxT, FALSE);
 		Bevel(8, boxT, (WORD)(W - 16), boxH, TRUE);
 		total = Wrap(text, (WORD)(W - 24), MAX_LINES);
 		y = (WORD)(boxT + 1 + (boxH - 2 - perPage * (fh + 1)) / 2);
 		for (i = first; i < total && i < first + perPage; i++, y += fh + 1)
 			if (lines[i].len) PutText(lines[i].s, lines[i].len, 12, y, penText);
 		AddButton(&page, ID_BACK, 8, RowY(0), w, (STRPTR)"Back", first == 0);
-		AddButton(&page, ID_ABORT, XMid(), RowY(0), W2(), (STRPTR)"Exit from Help", FALSE);
+		AddButton(&page, ID_ABORT, XMid(), RowY(0), W2(), leave, FALSE);
 		AddButton(&page, ID_MORE, (WORD)(W - 8 - w), RowY(0), w, (STRPTR)"More", first + perPage >= total);
 		PageShow();
 		do WaitEvent(&ev); while (ev.id != ID_BACK && ev.id != ID_ABORT && ev.id != ID_MORE);
@@ -593,6 +590,19 @@ static VOID HelpScreen(STRPTR subject, STRPTR text)
 		if (ev.id == ID_BACK) first = first >= perPage ? (UWORD)(first - perPage) : 0;
 		else if (first + perPage < total) first += perPage;
 	}
+}
+
+static VOID HelpScreen(STRPTR subject, STRPTR text)
+{
+	char head[96];
+	Put(head, Put(head, 0, sizeof(head), (STRPTR)"Help with "), sizeof(head), subject);
+	if (!text || !text[0]) text = (STRPTR)"There is no help for this step.";
+	TextScreen((STRPTR)head, text, (STRPTR)"Exit from Help");
+}
+
+VOID UI_ShowText(STRPTR heading, STRPTR text)
+{
+	if (win) TextScreen(heading, text, (STRPTR)"Back to List");
 }
 
 /* --- standard buttons and the shared event step ------------------------- */
@@ -758,6 +768,17 @@ static const char aboutText[] =
 	"uninstalled again.\n\n"
 	"https://github.com/ChuckyGang/NewInstall\n\n";
 
+static VOID AboutScreen(STRPTR leave)
+{
+	static char about[640];
+	ULONG p = Put(about, 0, sizeof(about), (STRPTR)NEWINSTALL_VERTITLE);
+	p = Put(about, p, sizeof(about), (STRPTR)"\nBuilt ");
+	p = Put(about, p, sizeof(about), (STRPTR)NewInstall_BuildStamp);
+	p = Put(about, p, sizeof(about), (STRPTR)"\n\n");
+	Put(about, p, sizeof(about), (STRPTR)aboutText);
+	TextScreen((STRPTR)"About NewInstall", (STRPTR)about, leave);
+}
+
 LONG UI_AskLevel(STRPTR welcome, LONG minLevel, LONG *level)
 {
 	static STRPTR names[3] = {
@@ -801,13 +822,7 @@ LONG UI_AskLevel(STRPTR welcome, LONG minLevel, LONG *level)
 		while ((st = Step(&ev, (STRPTR)"Installation Mode", (STRPTR)levelHelp)) == ST_EVENT) {
 			if (ev.id == ID_PROCEED) { PageDone(); return UI_OK; }
 			if (ev.id == ID_ABOUT) {
-				static char about[640];
-				p = Put(about, 0, sizeof(about), (STRPTR)NEWINSTALL_VERTITLE);
-				p = Put(about, p, sizeof(about), (STRPTR)"\nBuilt ");
-				p = Put(about, p, sizeof(about), (STRPTR)NewInstall_BuildStamp);
-				p = Put(about, p, sizeof(about), (STRPTR)"\n\n");
-				Put(about, p, sizeof(about), (STRPTR)aboutText);
-				HelpScreen((STRPTR)"NewInstall", (STRPTR)about);
+				AboutScreen((STRPTR)"Exit from Help");
 				break;
 			}
 			if (ev.id >= ID_ITEM && ev.id < ID_ITEM + 3 && !ev.down) {
@@ -1077,14 +1092,16 @@ VOID UI_Working(STRPTR text)
 #define ENT_DRAWER 1
 #define ENT_DEVICE 2
 #define ENT_ASSIGN 3
+#define ENT_PACKAGE 4      /* name, tab, what to show at the right */
 
-struct Entry { struct Entry *next; UBYTE type; char name[1]; };
+struct Entry { struct Entry *next; UWORD idx; UBYTE type; char name[1]; };
 
 struct List_ {
 	struct Entry *all, **tab;
 	LONG n, top;
 	WORD y, h, rows;           /* the framed box, and lines in it */
 	struct Btn *prop;
+	struct Entry *sel;         /* shown as selected; may be NULL */
 };
 
 static VOID ListFree(struct List_ *l)
@@ -1092,7 +1109,7 @@ static VOID ListFree(struct List_ *l)
 	struct Entry *e, *nx;
 	for (e = l->all; e; e = nx) { nx = e->next; FreeVec(e); }
 	if (l->tab) FreeVec(l->tab);
-	l->all = NULL; l->tab = NULL; l->n = l->top = 0;
+	l->all = NULL; l->tab = NULL; l->n = l->top = 0; l->sel = NULL;
 }
 
 static VOID ListAdd(struct List_ *l, UBYTE type, STRPTR a, STRPTR b)
@@ -1101,6 +1118,7 @@ static VOID ListAdd(struct List_ *l, UBYTE type, STRPTR a, STRPTR b)
 	struct Entry *e = AllocVec(sizeof(struct Entry) + size, MEMF_ANY);
 	if (!e) return;
 	e->type = type;
+	e->idx = (UWORD)l->n;
 	Put(e->name, Put(e->name, 0, size, a), size, b);
 	e->next = l->all; l->all = e; l->n++;
 }
@@ -1201,6 +1219,25 @@ static VOID ListDrives(struct List_ *l)
 	ListSort(l);
 }
 
+static VOID PackageLine(struct Entry *e, WORD y, BOOL sel)
+{
+	STRPTR name = (STRPTR)e->name, note = name;
+	LONG nl, tl;
+	WORD noteW, room;
+	UBYTE pen = sel ? penFillText : penText;
+
+	while (*note && *note != '\t') note++;
+	nl = note - name;
+	if (*note) note++;
+	tl = (LONG)SLen(note);
+	noteW = (WORD)TextLength(rp, (CONST_STRPTR)note, tl);
+	room = (WORD)(W - 60 - noteW);
+	if (sel) { SetAPen(rp, penFill); RectFill(rp, 10, y, W - 39, y + fh); }
+	while (nl && TextLength(rp, (CONST_STRPTR)name, nl) > room) nl--;
+	PutText(name, nl, 14, y, pen);
+	PutText(note, tl, (WORD)(W - 42 - noteW), y, pen);
+}
+
 static VOID ListDraw(struct List_ *l)
 {
 	WORD i, y = (WORD)(l->y + 3);
@@ -1212,6 +1249,7 @@ static VOID ListDraw(struct List_ *l)
 			STRPTR tag = e->type == ENT_DRAWER ? (STRPTR)"<DRW> " : e->type == ENT_ASSIGN ? (STRPTR)"<ASN> " : (STRPTR)"";
 			WORD x = 14, tl = (WORD)TextLength(rp, (CONST_STRPTR)tag, SLen(tag));
 			LONG len = (LONG)SLen((STRPTR)e->name);
+			if (e->type == ENT_PACKAGE) { PackageLine(e, y, e == l->sel); continue; }
 			if (*tag) PutText(tag, SLen(tag), x, y, penHiText);
 			while (len && TextLength(rp, (CONST_STRPTR)e->name, len) > maxw - tl) len--;
 			PutText((STRPTR)e->name, len, (WORD)(x + tl), y, penText);
@@ -1372,6 +1410,13 @@ static VOID SetString(struct Btn *b, char *buf, STRPTR text, UWORD size)
 
 static BOOL MakeDrawerIcon(STRPTR path);
 
+static char madeDrawer[NI_MAX_PATH];     /* the last one, by its full name */
+
+BOOL UI_MadeDrawer(STRPTR fullName)
+{
+	return madeDrawer[0] && CmpCI((STRPTR)madeDrawer, fullName) == 0;
+}
+
 /* The "Make New Drawer..." requester; TRUE if path now names a new drawer. */
 static BOOL MakeDrawer(char *path, UWORD size)
 {
@@ -1414,6 +1459,8 @@ static BOOL MakeDrawer(char *path, UWORD size)
 				if (lock) {
 					UnLock(lock);
 					if (icon) MakeDrawerIcon((STRPTR)name);
+					Put(madeDrawer, 0, sizeof(madeDrawer), (STRPTR)name);
+					RealName(madeDrawer, sizeof(madeDrawer));
 					Put(path, 0, size, (STRPTR)name);
 					ok = TRUE;
 					break;
@@ -1608,6 +1655,64 @@ LONG UI_AskFile(STRPTR prompt, STRPTR help, char *path, UWORD pathSize)
 out:
 	ListFree(&l);
 	if (result != UI_ABORT) PageDone();
+	return result;
+}
+
+/* --- installed software ---------------------------------------------------- */
+
+VOID UI_Wait(STRPTR text)
+{
+	if (!win) return;
+	PageNew();
+	Prompt(text, RowY(0));
+	PageShow();
+}
+
+LONG UI_PickPackage(STRPTR prompt, STRPTR *names, UWORD n, LONG *picked)
+{
+	static struct List_ l;
+	struct Ev ev;
+	WORD held = 0;
+	UWORD i;
+	LONG result = -1;
+
+	if (!win) return UI_FAILED;
+	ListFree(&l);
+	for (i = 0; i < n; i++) ListAdd(&l, ENT_PACKAGE, names[i], (STRPTR)"");
+	ListSort(&l);
+	if (l.n) l.sel = l.tab[0];
+	for (i = 0; i < l.n; i++) if (l.tab[i]->idx == (UWORD)*picked) l.sel = l.tab[i];
+	while (result < 0) {
+		WORD y;
+		PageNew();
+		y = Prompt(prompt, (WORD)(RowY(1) - 2 - ListMinH()));
+		ListPlace(&l, (WORD)(y + 2), (WORD)(RowY(1) - 3));
+		AddButton(&page, ID_INFO, X2(0), RowY(1), W2(), (STRPTR)"Info...", !l.sel);
+		AddButton(&page, ID_REMOVE, X2(1), RowY(1), W2(), (STRPTR)"Uninstall...", !l.sel);
+		AddButton(&page, ID_ABOUT, X2(0), RowY(0), W2(), (STRPTR)"About...", FALSE);
+		AddButton(&page, ID_ABORT, X2(1), RowY(0), W2(), (STRPTR)"Quit", FALSE);
+		PageShow();
+		for (i = 0; i < l.n && l.tab[i] != l.sel; i++) ;
+		if (i < l.n && (i < l.top || i >= l.top + l.rows)) l.top = i;
+		if (l.top > l.n - l.rows) l.top = l.n - l.rows;
+		if (l.top < 0) l.top = 0;
+		ListDraw(&l);
+		ListKnob(&l);
+		for (;;) {
+			WaitEvent(&ev);
+			if (ListEvent(&l, &ev, &held)) continue;
+			if (ev.id == ID_LINE && ev.down) {
+				struct Entry *e = ListHit(&l, &ev);
+				if (e && e != l.sel) { l.sel = e; ListDraw(&l); }
+			}
+			if (ev.id == ID_ABOUT) { AboutScreen((STRPTR)"Back to List"); break; }
+			if (ev.id == ID_INFO) { result = UI_INFO; break; }
+			if (ev.id == ID_REMOVE) { result = UI_REMOVE; break; }
+			if (ev.id == ID_ABORT) { result = UI_ABORT; break; }
+		}
+	}
+	if (l.sel) *picked = l.sel->idx;
+	ListFree(&l);
 	return result;
 }
 
@@ -1838,6 +1943,7 @@ BOOL UI_Open(STRPTR title)
 	penFill   = (UBYTE)dri->dri_Pens[FILLPEN];
 	penHiText = (UBYTE)dri->dri_Pens[HIGHLIGHTTEXTPEN];
 	penBack   = (UBYTE)dri->dri_Pens[BACKGROUNDPEN];
+	penFillText = (UBYTE)dri->dri_Pens[FILLTEXTPEN];
 
 	labelFont = GfxBase->DefaultFont;
 	font = dri->dri_Font;

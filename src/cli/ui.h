@@ -52,6 +52,18 @@ LONG UI_AskDisk(STRPTR prompt, STRPTR help, BOOL wrongDisk);
 LONG UI_ConfirmCopy(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, UWORD n,
 	char *dest, UWORD destSize);
 
+/* The list of installed software: names[] are "name<TAB>date", *picked is the
+ * selected one, before and after.  Returns UI_INFO, UI_REMOVE or UI_ABORT. */
+#define UI_INFO   3
+#define UI_REMOVE 4
+LONG UI_PickPackage(STRPTR prompt, STRPTR *names, UWORD n, LONG *picked);
+/* A longer text, page by page. */
+VOID UI_ShowText(STRPTR heading, STRPTR text);
+/* A text without buttons, while something is going on. */
+VOID UI_Wait(STRPTR text);
+/* Was this drawer made with "Make New Drawer..."? */
+BOOL UI_MadeDrawer(STRPTR fullName);
+
 /* Text with one centred Proceed button. */
 VOID UI_Final(STRPTR text);
 VOID UI_Working(STRPTR text);
