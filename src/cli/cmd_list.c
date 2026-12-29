@@ -6,19 +6,12 @@
 #include "../lib/niapi.h"
 #include "nilog.h"
 
-extern struct Library *NewInstallBase;
 
 void CmdList(void)
 {
 	APTR iter;
 	STRPTR name;
 	ULONG count = 0;
-
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		return;
-	}
 
 	iter = NI_OpenPackageList();
 	if (iter) {
@@ -55,7 +48,4 @@ void CmdList(void)
 			NI_CloseIncompleteList(incIter);
 		}
 	}
-
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 }

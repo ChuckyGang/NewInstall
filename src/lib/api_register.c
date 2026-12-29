@@ -12,7 +12,7 @@
 #include "index_io.h"
 #include "nisession.h"
 
-APTR NI_BeginInstallImpl(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
+APTR NI_BeginInstall(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
 {
 	struct NISession *sess;
 	BPTR fh;
@@ -41,7 +41,7 @@ APTR NI_BeginInstallImpl(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
 	return sess;
 }
 
-BOOL NI_CommitInstallImpl(APTR session)
+BOOL NI_CommitInstall(APTR session)
 {
 	struct NISession *sess = (struct NISession *)session;
 	BOOL ok;
@@ -57,7 +57,7 @@ BOOL NI_CommitInstallImpl(APTR session)
 	return ok;
 }
 
-VOID NI_AbortInstallImpl(APTR session)
+VOID NI_AbortInstall(APTR session)
 {
 	struct NISession *sess = (struct NISession *)session;
 

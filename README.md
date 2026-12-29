@@ -2,7 +2,7 @@
 
 ## Download
 
-**[Latest build](https://github.com/ChuckyGang/NewInstall)** — including the executable and library. Click **Releases** on that page, then **Assets**, to see the downloadable files.
+**[Latest build](https://github.com/ChuckyGang/NewInstall)** — one file, `NewInstall`. Click **Releases** on that page, then **Assets**, to see the downloadable files.
 
 ---
 
@@ -15,14 +15,10 @@ a persistent package database — so software can be listed and cleanly
 uninstalled later, with shared files (e.g. a `.library` two packages both
 depend on) only removed once the last package referencing them is gone.
 
-Two build products:
-- **`newinstall.library`** — all tracking/manifest/uninstall logic. A real
-  AmigaOS shared library, so other software (a future GUI, third-party
-  installers) can `OpenLibrary("newinstall.library", 0)` and use the same
-  API this project's own CLI uses. See `src/lib/niapi.h`.
-- **`NewInstall`** — the CLI: runs Installer-language scripts and (as
-  later phases land) `LIST`/`INFO`/`UNINSTALL`/`VERIFY`. A thin client of
-  the library — no tracking logic of its own.
+It is one file. Copy `NewInstall` to `C:Installer` and existing installation
+icons use it. (Older builds had a `newinstall.library` as well: it is not used
+any more and can be deleted from `LIBS:`. What was installed with them is
+still listed and can be uninstalled.)
 
 Minimum target: AmigaOS/Kickstart 3.1, stock libraries only (exec, dos,
 utility, intuition, icon, asl, gadtools — no third-party dependencies
@@ -60,8 +56,7 @@ started without a script, from Workbench or a Shell, shows the same list.
 `(copyfiles ...)`/`(copylib ...)`/`(tooltype ...)`/`(startup ...)`/etc.
 language Aminet-era archives ship, interpreted from scratch by this
 project's own parser (`src/cli/`), not adapted from any other Installer
-implementation. See `docs/NIAPI.md` if you're calling the library
-directly instead of going through the script language.
+implementation.
 
 An installation runs in one window that is laid out like the one of the
 original Installer: the same pages, buttons, questions and progress
@@ -85,8 +80,7 @@ the drawer is taken out of that assign first.
 ```
 make
 ```
-Output: `out/newinstall.library`, `out/NewInstall` (+ `.exe` copy, `.elf`,
-`.map`, `.s` disassembly for each).
+Output: `out/NewInstall` (+ `.exe` copy, `.elf`, `.map`, `.s` disassembly).
 
 Override the toolchain path if the extension version differs:
 ```
@@ -100,26 +94,20 @@ Same two-path pattern as BartTemp:
 - **Fast debug loop (F5)** — VS Code + amiga-debug extension, "Amiga 1200"
   launch config. Boots Bartman's minimal template disk, not a real
   Startup-Sequence — `src/cli/main.c` calls `SetPatch QUIET`
-  unconditionally at the top of `main()` for this reason. Only debugs the
-  CLI (`out/NewInstall`); the library isn't a launchable target on its
-  own since it only runs when `OpenLibrary()`'d — debug it by debugging
-  whatever opens it.
+  unconditionally at the top of `main()` for this reason.
 - **Full-OS integration test** (`make test-boot`) — boots `baseline/` (a
   frozen WB3.1 + SetPatch snapshot, copied from BartTemp's) as DH0 under
   `fs-uae`, this project directory mounted as `NewInstall:`.
-  `baseline/S/User-Startup` copies the freshly built
-  `out/newinstall.library` into `LIBS:` (OpenLibrary() doesn't search
-  arbitrary mounts) and then runs `NewInstall:out/NewInstall.exe VERSION`
+  `baseline/S/User-Startup` runs `NewInstall:out/NewInstall.exe VERSION`
   from CLI before `LoadWB`.
 
 ## Layout
 
 ```
-src/lib/    newinstall.library -- all tracking logic lives here
-src/cli/    NewInstall CLI -- thin client, calls src/lib/niapi.h only
-            (ui.c is the installation window)
-support/    CRT0/libc stand-ins + the library's romtag/jump-table asm
-docs/       MANIFEST-FORMAT.md (on-disk format), NIAPI.md (library API)
+src/cli/    script interpreter, commands, installation window (ui.c)
+src/lib/    package database: recording, listing, uninstalling
+support/    CRT0/libc stand-ins
+docs/       MANIFEST-FORMAT.md (on-disk format), NIAPI.md (package database functions)
 test/       fs-uae boot config, hand-written sample manifests/scripts
 ```
 

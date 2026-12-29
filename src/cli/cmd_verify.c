@@ -6,19 +6,12 @@
 #include "../lib/niapi.h"
 #include "nilog.h"
 
-extern struct Library *NewInstallBase;
 
 void CmdVerify(BOOL rebuildIndex)
 {
 	APTR iter;
 	STRPTR name;
 	ULONG count = 0;
-
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		return;
-	}
 
 	iter = NI_OpenPackageList();
 	if (iter) {
@@ -58,7 +51,4 @@ void CmdVerify(BOOL rebuildIndex)
 		else
 			NILogPrintf("Failed to rebuild index/files.idx.\n");
 	}
-
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 }

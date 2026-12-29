@@ -2,7 +2,7 @@
 """NewInstall regression harness under vamos (no emulator window needed).
 
 Builds a throw-away SYS: from test/../baseline (frozen WB3.1 snapshot) plus
-the freshly built out/NewInstall + out/newinstall.library, then runs every
+the freshly built out/NewInstall, then runs every
 test/scripts/*.install through the real m68k binary under vamos, which
 auto-acknowledges EasyRequest() dialogs (askbool/askchoice fall back to the
 popup path because no custom GUI window can open).  Checks:
@@ -48,7 +48,6 @@ def fresh_sys():
     shutil.copytree(BASE, SYS)
     os.makedirs(os.path.join(SYS, "Libs"), exist_ok=True)
     os.makedirs(os.path.join(SYS, "C"), exist_ok=True)
-    shutil.copy(os.path.join(ROOT, "out", "newinstall.library"), os.path.join(SYS, "Libs"))
     shutil.copy(os.path.join(ROOT, "out", "NewInstall"), os.path.join(SYS, "C"))
     shutil.copy(os.path.join(ROOT, "out", "NewInstall"), os.path.join(SYS, "NewInstall"))
     os.makedirs(os.path.join(SYS, "ram"), exist_ok=True)

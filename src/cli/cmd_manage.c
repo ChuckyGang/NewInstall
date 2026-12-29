@@ -8,7 +8,6 @@
 #include "../lib/niapi.h"
 #include "ui.h"
 
-extern struct Library *NewInstallBase;
 extern BOOL UninstallPackage(STRPTR pkgName, ULONG flags, struct NIUninstallReport *report);
 
 #define MAX_PACKAGES 500
@@ -256,13 +255,6 @@ BOOL CmdManage(VOID)
 	BOOL stale = TRUE;
 
 	if (!UI_Open((STRPTR)"Installed Software")) return FALSE;
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!",
-			(STRPTR)"Cannot open newinstall.library. It belongs in LIBS:.");
-		UI_Close();
-		return TRUE;
-	}
 	do {
 		if (stale) {
 			UI_Wait((STRPTR)"Looking for installed software...");
@@ -284,8 +276,6 @@ BOOL CmdManage(VOID)
 		if (what == UI_REMOVE && p) stale = RemovePkg(p);
 	} while (what != UI_ABORT && what != UI_FAILED);
 	FreePkgs(list);
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 	UI_Close();
 	return TRUE;
 }

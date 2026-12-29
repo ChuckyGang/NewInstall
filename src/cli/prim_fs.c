@@ -449,15 +449,6 @@ static VOID MaybeCreateDrawerIcon(struct EvalCtx *ctx, STRPTR path)
 	}
 	CloseLibrary(IconBase);
 
-	/* NI_RecordFile (a call into newinstall.library) crashed the guest
-	 * when made from inside the block above, while icon.library was
-	 * still open and diskObj still alive -- confirmed via a bisected
-	 * test (identical code minus this call ran clean; adding it back
-	 * here, after both are released, is the fix). Root mechanism not
-	 * fully pinned down (likely a register/base-pointer interaction
-	 * between the two libraries' calling conventions), but releasing
-	 * icon.library before making any other library call is correct
-	 * regardless. */
 	if (wrote) {
 		char *infoPath = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 		if (infoPath) {
@@ -874,14 +865,6 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 				ULONG size, checksum;
 				LONG err;
 				if (CopyFileReal((STRPTR)srcPath, (STRPTR)dstPath, &size, &checksum, &err)) {
-					/* MaybeCopySidecarIcon still runs BEFORE NI_RecordFile
-					 * here (harmless either order now, but no reason to
-					 * change working code): the actual root cause behind
-					 * the original "NI_RecordFile corrupts a stack buffer"
-					 * bug this reordering was found for has since been
-					 * fixed directly at the source -- see niapi_stubs.s's
-					 * header comment (the CLI-side LVO call stubs were
-					 * clobbering callee-saved a2/d2 without saving them). */
 					if (wantInfos)
 						MaybeCopySidecarIcon(ctx, (STRPTR)srcPath, (STRPTR)dstPath);
 					NI_RecordFile(ctx->session, (STRPTR)dstPath,

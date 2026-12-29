@@ -40,7 +40,7 @@ static BOOL EndsWith(STRPTR s, STRPTR suffix)
 	}
 }
 
-APTR NI_OpenPackageListImpl(VOID)
+APTR NI_OpenPackageList(VOID)
 {
 	struct NIListIter *it;
 
@@ -68,7 +68,7 @@ APTR NI_OpenPackageListImpl(VOID)
 	return it;
 }
 
-STRPTR NI_NextPackageNameImpl(APTR iter)
+STRPTR NI_NextPackageName(APTR iter)
 {
 	struct NIListIter *it = (struct NIListIter *)iter;
 
@@ -92,7 +92,7 @@ STRPTR NI_NextPackageNameImpl(APTR iter)
 	return NULL;
 }
 
-VOID NI_ClosePackageListImpl(APTR iter)
+VOID NI_ClosePackageList(APTR iter)
 {
 	struct NIListIter *it = (struct NIListIter *)iter;
 
@@ -105,14 +105,14 @@ VOID NI_ClosePackageListImpl(APTR iter)
 	FreeMem(it, sizeof(struct NIListIter));
 }
 
-BOOL NI_GetPackageInfoImpl(STRPTR pkgName, struct NIPackageInfo *out)
+BOOL NI_GetPackageInfo(STRPTR pkgName, struct NIPackageInfo *out)
 {
 	if (!pkgName || !out)
 		return FALSE;
 	return MI_ReadPackageInfo(pkgName, out);
 }
 
-APTR NI_OpenPackageFilesImpl(STRPTR pkgName)
+APTR NI_OpenPackageFiles(STRPTR pkgName)
 {
 	struct NIFileIter *it;
 	BPTR fh;
@@ -133,7 +133,7 @@ APTR NI_OpenPackageFilesImpl(STRPTR pkgName)
 	return it;
 }
 
-BOOL NI_NextPackageFileImpl(APTR iter, struct NIFileEntry *out)
+BOOL NI_NextPackageFile(APTR iter, struct NIFileEntry *out)
 {
 	struct NIFileIter *it = (struct NIFileIter *)iter;
 
@@ -142,7 +142,7 @@ BOOL NI_NextPackageFileImpl(APTR iter, struct NIFileEntry *out)
 	return MI_ReadNextEntry(it->fh, out);
 }
 
-VOID NI_ClosePackageFilesImpl(APTR iter)
+VOID NI_ClosePackageFiles(APTR iter)
 {
 	struct NIFileIter *it = (struct NIFileIter *)iter;
 
@@ -152,33 +152,33 @@ VOID NI_ClosePackageFilesImpl(APTR iter)
 	FreeMem(it, sizeof(struct NIFileIter));
 }
 
-LONG NI_GetFileRefCountImpl(STRPTR path)
+LONG NI_GetFileRefCount(STRPTR path)
 {
 	if (!path)
 		return 0;
 	return II_GetRefCount(path);
 }
 
-BOOL NI_IsFileReferencedImpl(STRPTR path, STRPTR excludingPkg)
+BOOL NI_IsFileReferenced(STRPTR path, STRPTR excludingPkg)
 {
 	if (!path)
 		return FALSE;
 	return II_IsReferenced(path, excludingPkg);
 }
 
-BOOL NI_RebuildIndexImpl(VOID)
+BOOL NI_RebuildIndex(VOID)
 {
 	return II_Rebuild();
 }
 
-APTR NI_OpenIncompleteListImpl(VOID)
+APTR NI_OpenIncompleteList(VOID)
 {
-	/* Same directory-walk shape as NI_OpenPackageListImpl -- reused as-is,
+	/* Same directory-walk shape as NI_OpenPackageList -- reused as-is,
 	 * just filtered for a different suffix in NextIncomplete below. */
-	return NI_OpenPackageListImpl();
+	return NI_OpenPackageList();
 }
 
-BOOL NI_NextIncompleteImpl(APTR iter, struct NIIncompleteInfo *out)
+BOOL NI_NextIncomplete(APTR iter, struct NIIncompleteInfo *out)
 {
 	struct NIListIter *it = (struct NIListIter *)iter;
 	ULONG suffixLen;
@@ -247,7 +247,7 @@ BOOL NI_NextIncompleteImpl(APTR iter, struct NIIncompleteInfo *out)
 	return FALSE;
 }
 
-VOID NI_CloseIncompleteListImpl(APTR iter)
+VOID NI_CloseIncompleteList(APTR iter)
 {
-	NI_ClosePackageListImpl(iter);
+	NI_ClosePackageList(iter);
 }

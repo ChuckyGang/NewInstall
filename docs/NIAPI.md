@@ -1,30 +1,10 @@
-# newinstall.library API
+# Package database functions
 
-`newinstall.library` is a normal AmigaOS shared library: `OpenLibrary("newinstall.library", 0)`,
-call the functions below, `CloseLibrary()`. It's used the same way by this
-project's own CLI (`src/cli/`) and by any other software (a GUI front-end,
-a third-party installer) that wants to record what it does, list installed
-packages, or uninstall cleanly. All tracking/manifest logic lives here —
-callers never touch `SYS:Prefs/NewInstall/` directly.
-
-The authoritative source is `src/lib/niapi.h` (every function is documented
-there with its exact LVO offset and register assignment); this file is a
-task-oriented tour of the same API. See `docs/MANIFEST-FORMAT.md` for the
-on-disk shapes these calls read and write.
-
-## No `.fd`/`.sfd` file
-
-This isn't a stock NDK library, so there's no auto-generated `proto/`
-header. If you're calling it from C with this project's own toolchain
-(`m68k-amiga-elf-gcc`), use `src/cli/niapi_stubs.s` as-is (or copy it) —
-it's a hand-written LVO call stub per function. If you're writing your own
-caller from a different toolchain, the register convention is: `a6` =
-library base (as always), pointer-shaped arguments in `a0`/`a1`/`a2`
-left-to-right, scalar arguments in `d0`/`d1`/`d2` left-to-right (the two
-sequences are independent — a `(ptr, scalar, ptr)` signature uses
-`a0`, `d0`, `a1`). Return value in `d0`. The one exception
-(`NI_RecordTooltypeEdit`, needing a 4th pointer) is called out at its
-declaration.
+All recording, listing and uninstalling is in `src/lib/`; the rest of the
+program calls only the functions in `src/lib/niapi.h`, which documents every
+one of them. This file is a tour of the same functions. See
+`docs/MANIFEST-FORMAT.md` for the files they read and write. Other software
+can use `NewInstall LIST`, `INFO` and `UNINSTALL`.
 
 ## Recording an install: one session per script run
 
@@ -54,7 +34,7 @@ install — see the "Incomplete installs" section below).
 | `NI_RecordAssign(session, name, path)` | an assign |
 | `NI_RecordTooltypeEdit(session, iconPath, beforeTags, afterTags)` | an icon tooltype edit — `beforeTags`/`afterTags` are `;`-joined full snapshots of the tooltype list, used to restore it verbatim on uninstall |
 | `NI_RecordStartupDiff(session, marker, blockText)` → diffId | a marker-delimited block edit to `S:startup-sequence`. This call only *records* the edit for later revert; the caller (e.g. `prim_startup.c`) performs the actual insert/update against the file itself |
-| `NI_MarkIncompleteTracking(session, reason)` | flips the manifest's tracking to `PARTIAL` — call this before doing anything this library can't see (e.g. shelling out to an arbitrary command), so `LIST`/`INFO` can flag the package as not-fully-tracked |
+| `NI_MarkIncompleteTracking(session, reason)` | flips the manifest's tracking to `PARTIAL` — call this before doing anything NewInstall can't see (e.g. shelling out to an arbitrary command), so `LIST`/`INFO` can flag the package as not-fully-tracked |
 
 ## Querying installed packages
 
@@ -116,7 +96,7 @@ hard-deleted).
 
 Distinct from `NI_TRACKING_PARTIAL` (a *committed* manifest that used the
 `execute`/`run`/`rexx` escape hatch, so parts of what it did are simply
-invisible to this library) — these are installs that never committed at
+invisible to it) — these are installs that never committed at
 all: `packages/*.manifest.partial` (crashed or interrupted mid-script) and
 `packages/*.aborted` (`NI_AbortInstall` ran to completion, or an explicit
 `(abort)` in the script).
@@ -139,7 +119,3 @@ every `packages/*.manifest`. Called automatically after every
 `NI_CommitInstall`/`NI_UninstallPackage`; the only reason to call it
 yourself is recovering from something external tampering with the
 `packages/` directory (what `NewInstall VERIFY REBUILDINDEX` does).
-
-`NI_GetLibraryVersion()` returns the library's version number — the
-simplest possible call, useful as a "did `OpenLibrary()` actually work"
-smoke test (`NewInstall VERSION` uses exactly this).

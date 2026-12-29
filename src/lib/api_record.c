@@ -31,7 +31,7 @@ static BOOL StrEqCI(STRPTR a, STRPTR b)
 	}
 }
 
-BOOL NI_RecordDirImpl(APTR session, STRPTR path)
+BOOL NI_RecordDir(APTR session, STRPTR path)
 {
 	struct NISession *sess = (struct NISession *)session;
 	char line[256];
@@ -43,7 +43,7 @@ BOOL NI_RecordDirImpl(APTR session, STRPTR path)
 
 	/* The same directory (e.g. a shared LIBS: subdirectory several
 	 * copylib calls in one script all land in) recorded more than once
-	 * is harmless at install time, but NI_UninstallPackageImpl's LIFO
+	 * is harmless at install time, but NI_UninstallPackage's LIFO
 	 * walk then attempts DeleteFile() on the same already-deleted path
 	 * a second time, which fails and inflates the uninstall report's
 	 * Errors count for something that isn't really an error -- found
@@ -75,7 +75,7 @@ BOOL NI_RecordDirImpl(APTR session, STRPTR path)
 	return MI_AppendEntry(sess->fh, line);
 }
 
-BOOL NI_RecordFileImpl(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG checksum)
+BOOL NI_RecordFile(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG checksum)
 {
 	struct NISession *sess = (struct NISession *)session;
 	char line[256];
@@ -100,7 +100,7 @@ BOOL NI_RecordFileImpl(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG
 	return MI_AppendEntry(sess->fh, line);
 }
 
-VOID NI_MarkIncompleteTrackingImpl(APTR session, STRPTR reason)
+VOID NI_MarkIncompleteTracking(APTR session, STRPTR reason)
 {
 	struct NISession *sess = (struct NISession *)session;
 
@@ -110,7 +110,7 @@ VOID NI_MarkIncompleteTrackingImpl(APTR session, STRPTR reason)
 	MI_AppendNote(sess->fh, reason ? reason : (STRPTR)"execute/run/rexx used");
 }
 
-BOOL NI_RecordAssignImpl(APTR session, STRPTR name, STRPTR path)
+BOOL NI_RecordAssign(APTR session, STRPTR name, STRPTR path)
 {
 	struct NISession *sess = (struct NISession *)session;
 	char line[256];
@@ -129,7 +129,7 @@ BOOL NI_RecordAssignImpl(APTR session, STRPTR name, STRPTR path)
 	return MI_AppendEntry(sess->fh, line);
 }
 
-BOOL NI_RecordTooltypeEditImpl(APTR session, STRPTR iconPath, STRPTR beforeTags, STRPTR afterTags)
+BOOL NI_RecordTooltypeEdit(APTR session, STRPTR iconPath, STRPTR beforeTags, STRPTR afterTags)
 {
 	struct NISession *sess = (struct NISession *)session;
 	char line[600];
@@ -150,7 +150,7 @@ BOOL NI_RecordTooltypeEditImpl(APTR session, STRPTR iconPath, STRPTR beforeTags,
 	return MI_AppendEntry(sess->fh, line);
 }
 
-LONG NI_RecordStartupDiffImpl(APTR session, STRPTR marker, STRPTR blockText)
+LONG NI_RecordStartupDiff(APTR session, STRPTR marker, STRPTR blockText)
 {
 	struct NISession *sess = (struct NISession *)session;
 	LONG diffId;

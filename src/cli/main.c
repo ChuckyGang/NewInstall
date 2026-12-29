@@ -31,7 +31,6 @@
 
 struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
-struct Library *NewInstallBase;
 
 /* Set by _start() in support/gcc8_c_support.c before main() runs, when
  * launched from Workbench (NULL on CLI launch or Bartman debug launcher). */
@@ -43,47 +42,11 @@ extern void CmdUninstall(STRPTR pkgName, ULONG flags);
 extern void CmdVerify(BOOL rebuildIndex);
 extern BOOL CmdManage(VOID);
 
-static void printVersion(void)
-{
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		return;
-	}
-
-	NILogPrintf("%s: library version %lu\n",
-		(ULONG)(STRPTR)NEWINSTALL_LIBNAME, (ULONG)NI_GetLibraryVersion());
-
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
-}
-
-/* Printed at the very start of every run (both CLI and Workbench launch
- * paths), unconditionally -- so a rebuilt-and-recopied binary is always
- * immediately, visibly confirmed as such, rather than leaving any doubt
- * about whether a fresh build actually took effect. */
+/* Printed at the very start of every run, so that it is always clear which
+ * build is running. */
 static void PrintBuildStamp(void)
 {
 	NILogPrintf("%s - built %s\n", (ULONG)(STRPTR)NEWINSTALL_VERTITLE, (ULONG)(STRPTR)NewInstall_BuildStamp);
-	/* Also report the resident newinstall.library version: the CLI and the
-	 * library are separate binaries and the library only reloads on a reboot,
-	 * so a mismatch here is the fast way to spot a stale library on disk. */
-	{
-		struct Library *lib = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-		if (lib) {
-			/* lib_IdString carries "newinstall.library V.R (build stamp)";
-			 * print it trimmed so a stale library shows its own build date. */
-			STRPTR id = lib->lib_IdString;
-			char b[96]; ULONG k = 0;
-			if (id)
-				while (id[k] && id[k] != '\r' && id[k] != '\n' && k < sizeof(b) - 1) { b[k] = id[k]; k++; }
-			b[k] = '\0';
-			NILogPrintf("%s\n", (ULONG)(STRPTR)(b[0] ? b : (STRPTR)NEWINSTALL_LIBNAME));
-			CloseLibrary(lib);
-		} else {
-			NILogPrintf("%s not found\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		}
-	}
 	Flush(Output());
 }
 
@@ -235,10 +198,6 @@ static void CheckIncompleteInstalls(void)
 	struct NIIncompleteInfo inc;
 	struct Library *IntuitionBase;
 
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase)
-		return;
-
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 
 	incIter = NI_OpenIncompleteList();
@@ -280,8 +239,6 @@ static void CheckIncompleteInstalls(void)
 
 	if (IntuitionBase)
 		CloseLibrary(IntuitionBase);
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 }
 
 
@@ -463,7 +420,7 @@ static void dispatch(STRPTR args)
 	}
 
 	if (WordEqCI(word, (STRPTR)"VERSION")) {
-		printVersion();
+		;       /* printed already */
 	} else if (WordEqCI(word, (STRPTR)"LIST")) {
 		CmdList();
 	} else if (WordEqCI(word, (STRPTR)"INFO")) {
@@ -751,7 +708,6 @@ static void RunFromWorkbench(struct WBStartup *wb)
 	if (manage && !CmdManage()) {
 		NILogConsole(TRUE);
 		PrintBuildStamp();
-		printVersion();
 	}
 
 	if (con)

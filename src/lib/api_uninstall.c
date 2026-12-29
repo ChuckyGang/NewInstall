@@ -114,9 +114,7 @@ static BOOL StrEq(STRPTR a, STRPTR b)
  * popped its own "Please insert volume Work: in any drive" requester --
  * one per file, with no way to bulk-dismiss. RevertEntriesInReverse
  * previously called DeleteFile()/AssignLock() completely unprotected.
- * This runs in the CALLING PROCESS's context (an LVO call, not a
- * separate task), so FindTask(NULL) here is the same process the CLI
- * side's own helper would see. */
+ */
 static VOID SuppressVolumeRequests(APTR *saved)
 {
 	struct Process *me = (struct Process *)FindTask(NULL);
@@ -133,9 +131,7 @@ static VOID RestoreVolumeRequests(APTR saved)
 #define NI_CHECKSUM_BUF_SIZE 4096
 
 /* Same rotating checksum prim_fs.c's CopyFileReal/prim_query.c's
- * PrimGetsum use at install time -- duplicated rather than shared across
- * the library/CLI boundary (no LVO call exists for it, and it's five
- * lines). Returns 0 (and *ok = FALSE) if path can't be opened, so a
+ * PrimGetsum use at install time -- a copy, it is five lines. Returns 0 (and *ok = FALSE) if path can't be opened, so a
  * missing file reads as "can't verify" rather than a false checksum
  * match. */
 static ULONG ComputeChecksum(STRPTR path, BOOL *ok)
@@ -500,7 +496,7 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 	*modifiedOut = modified;
 }
 
-LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallReport *reportOut)
+LONG NI_UninstallPackage(STRPTR pkgName, ULONG flags, struct NIUninstallReport *reportOut)
 {
 	struct Item *items;
 	BPTR fh;
@@ -548,8 +544,8 @@ LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallRepo
 	return TRUE;
 }
 
-/* Shared by NI_RollbackAbortedInstallImpl (an in-progress session that
- * just hit `abort`) and NI_RollbackIncompleteByNameImpl (an ORPHANED
+/* Shared by NI_RollbackAbortedInstall (an in-progress session that
+ * just hit `abort`) and NI_RollbackIncompleteByName (an ORPHANED
  * .manifest.partial found at the next NewInstall launch after a crash
  * or killed process -- no live session exists at all in that case,
  * just a package name read back via NI_OpenIncompleteList). Reverts
@@ -585,7 +581,7 @@ static VOID RollbackPartialByName(STRPTR pkgName)
  * NI_CommitInstall). Takes ownership of and frees `session` either
  * way -- the caller (runscript.c) must not touch it again after this
  * call, same as NI_AbortInstall's own contract. */
-VOID NI_RollbackAbortedInstallImpl(APTR session)
+VOID NI_RollbackAbortedInstall(APTR session)
 {
 	struct NISession *sess = (struct NISession *)session;
 
@@ -613,7 +609,7 @@ VOID NI_RollbackAbortedInstallImpl(APTR session)
  * per the user's own explicit direction, a leftover partial install
  * should always get a chance at rollback, not silently sit there
  * forever until someone remembers to run UNINSTALL by hand. */
-VOID NI_RollbackIncompleteByNameImpl(STRPTR pkgName)
+VOID NI_RollbackIncompleteByName(STRPTR pkgName)
 {
 	if (!pkgName)
 		return;

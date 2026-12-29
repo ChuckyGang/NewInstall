@@ -3,11 +3,10 @@
  * `(startup "MarkerName" (command "text"))` -- inserts or updates
  * (idempotent re-run) a marker-delimited block in S:User-Startup:
  * ";BEGIN MarkerName" / command text / ";END MarkerName". Performs the
- * actual file rewrite here rather than delegating to the library:
+ * actual file rewrite here:
  * duplicates a small amount of line-reading/block-rewrite logic that
  * also lives in src/lib/startup_diff.c (used there for the REVERSE
- * operation, at uninstall time), rather than exposing this one-shot,
- * CLI-only operation as another LVO call. The library's
+ * operation, at uninstall time), rather than exposing it.
  * NI_RecordStartupDiff only records the edit (writes the
  * startup/<pkg>.startupdiff sidecar + manifest ENTRY, for later revert
  * by NI_UninstallPackage) -- it does not touch S:User-Startup itself.

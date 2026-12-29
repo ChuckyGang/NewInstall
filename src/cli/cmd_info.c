@@ -6,7 +6,6 @@
 #include "../lib/niapi.h"
 #include "nilog.h"
 
-extern struct Library *NewInstallBase;
 
 void CmdInfo(STRPTR pkgName)
 {
@@ -14,16 +13,8 @@ void CmdInfo(STRPTR pkgName)
 	APTR iter;
 	struct NIFileEntry entry;
 
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		return;
-	}
-
 	if (!NI_GetPackageInfo(pkgName, &info)) {
 		NILogPrintf("No such package: %s\n", (ULONG)pkgName);
-		CloseLibrary(NewInstallBase);
-		NewInstallBase = NULL;
 		return;
 	}
 
@@ -67,7 +58,4 @@ void CmdInfo(STRPTR pkgName)
 		}
 		NI_ClosePackageFiles(iter);
 	}
-
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 }

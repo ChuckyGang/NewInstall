@@ -55,7 +55,6 @@ jobs:
           path: |
             out/NewInstall
             out/NewInstall.exe
-            out/newinstall.library
           if-no-files-found: error
 
   release:
@@ -84,7 +83,6 @@ jobs:
           ARCHIVE="NewInstall-${{ steps.date.outputs.DATE }}-PROTO.lha"
           python3 support/make_lha.py "$ARCHIVE" \
             "NewInstall/NewInstall:out/NewInstall" \
-            "Libs/newinstall.library:out/newinstall.library" \
             "NewInstall/README.md:README.md"
           ls -lh "$ARCHIVE"
 

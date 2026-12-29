@@ -9,7 +9,6 @@
 #include <dos/dosextens.h>
 #include "nilog.h"
 
-extern struct Library *NewInstallBase;
 
 /* After an uninstall that reported errors: find the manifest that was just
  * archived and say which of its entries are still on disk, so the log tells
@@ -128,12 +127,5 @@ void CmdUninstall(STRPTR pkgName, ULONG flags)
 {
 	struct NIUninstallReport report;
 
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
-		return;
-	}
 	UninstallPackage(pkgName, flags, &report);
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 }

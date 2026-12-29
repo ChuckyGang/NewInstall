@@ -3,7 +3,7 @@
 
 #include <exec/types.h>
 
-/* Runs an Installer-language script: opens newinstall.library, reads
+/* Runs an Installer-language script: reads
  * scriptPath whole into memory, parses it, evaluates each top-level
  * statement in order (stopping early if complete/exit/abort is reached),
  * then commits or aborts the NI_BeginInstall session depending on how it

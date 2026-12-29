@@ -2,11 +2,11 @@
 
 ## Root
 
-`S:NewInstall/` (auto-created by `newinstall.library` on first
+`S:NewInstall/` (auto-created on first
 `NI_BeginInstall()` call if missing). TEMPORARY location, chosen for easy
 visibility while real-world-testing against actual Aminet scripts --
 originally `SYS:Prefs/NewInstall/`, and a properly configurable root
-(a real `NEWINSTALL:` assign the library actually honors, not just a
+(a real `NEWINSTALL:` assign that is actually honored, not just a
 path anyone could work around by hand) is a planned future improvement.
 
 ```

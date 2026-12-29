@@ -18,7 +18,6 @@
 #include "answerfile.h"
 #include "../version.h"
 
-extern struct Library *NewInstallBase;
 
 static BOOL StrEqCI(STRPTR a, STRPTR b)
 {
@@ -273,13 +272,6 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 
 	if (!UI_Open(runOptions.fromIcon ? FilePart(scriptPath) : scriptPath))
 		NILogConsole(TRUE);     /* then the console has to do */
-
-	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
-	if (!NewInstallBase) {
-		CannotRun((STRPTR)"Cannot open", (STRPTR)NEWINSTALL_LIBNAME);
-		UI_Close();
-		return;
-	}
 
 	lock = Lock(scriptPath, ACCESS_READ);
 	if (!lock) {
@@ -684,6 +676,4 @@ closeLib:
 	NILogClose();
 	if (dirChanged)
 		UnLock(CurrentDir(oldDir));
-	CloseLibrary(NewInstallBase);
-	NewInstallBase = NULL;
 }

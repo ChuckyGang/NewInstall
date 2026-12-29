@@ -12,7 +12,7 @@
 #include "manifest_io.h"
 
 /* ---- small local string helpers (no strcmp/sprintf in this -nostdlib
- * environment beyond what support/liblib_c_support.c provides) --------- */
+ * environment beyond what support/gcc8_c_support.c provides) --------- */
 
 static BOOL StrEq(STRPTR a, STRPTR b)
 {
