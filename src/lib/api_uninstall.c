@@ -17,23 +17,15 @@
 #include "startup_diff.h"
 #include "nisession.h"
 
-/* Bound on entries-per-package for the reverse-walk buffer. Was 128
- * (traded down from Phase 1-3's original 512 to keep the worst-case
- * buffer a more 68000-friendly ~55KB instead of ~225KB) -- found badly
- * insufficient via a real RTGMaster uninstall once copyfiles' `(all)`
- * flag actually worked: that one script's DevDocs/Includes/Demos/
- * Goodies/rtgc2p trees alone need ~180-200 manifest entries, so the
- * silent `count < NI_MAX_UNINSTALL_ENTRIES` cap below quietly stopped
- * reading the manifest partway through -- everything recorded after
- * that point was never even looked at, let alone deleted, with no error
- * reported (a real uninstall showed "Removed: 126 Errors: 2" while
- * leaving most of Goodies and part of Demos behind on disk). This is
- * the exact same category of bug parser.c's MAX_LIST_CHILDREN/
- * MAX_PROGRAM_STATEMENTS caps had (see its own comment) -- restored
- * back to 512 (now ~225KB, worth it for correctness) plus a loud
- * warning below if even that isn't enough, rather than silently doing
- * a partial job again. */
-#define NI_MAX_UNINSTALL_ENTRIES 512
+/* One recorded item, as small as it can be: a package may have any number of
+ * them (MUI 5.0 has 637), so there is no table with a fixed size. */
+struct Item {
+	struct Item *next;
+	ULONG allocSize;
+	ULONG type, flags, size, checksum;
+	STRPTR path, name, before;
+	char text[3];
+};
 
 #define REVERT_TOOLTYPE_BUF_SIZE 128
 #define REVERT_TOOLTYPE_MAX_ENTRIES 16
@@ -226,37 +218,66 @@ static BOOL PathExists(STRPTR path)
 	return TRUE;
 }
 
-/* Shared by NI_UninstallPackageImpl (a normal, already-committed
- * package) and NI_RollbackAbortedInstallImpl (a script that hit
- * `abort` mid-install, rolling back everything tracked so far instead
- * of leaving it in place) -- the actual "walk entries backwards,
- * revert each" logic is identical either way, only WHERE the entries
- * came from differs (a committed .manifest vs. a not-yet-committed
- * .manifest.partial). Reverse order (LIFO): entries were recorded in
- * execution order, so walking backwards undoes dependent operations
- * (e.g. a file inside a directory) before the thing they depended on
- * (the directory itself), which is what lets DeleteFile() on a DIR
- * entry succeed -- see docs/MANIFEST-FORMAT.md. */
-static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRPTR pkgName, ULONG flags,
+static VOID FreeItems(struct Item *it)
+{
+	struct Item *nx;
+	for (; it; it = nx) { nx = it->next; FreeMem(it, it->allocSize); }
+}
+
+/* Reads all entries, the LAST one first in the list.  FALSE if there is not
+ * enough memory for all of them: a part of them must not be uninstalled, as
+ * the record is put away afterwards. */
+static BOOL ReadItems(BPTR fh, struct Item **list)
+{
+	struct NIFileEntry e;
+	*list = NULL;
+	while (MI_ReadNextEntry(fh, &e)) {
+		STRPTR from[3], p;
+		struct Item *it;
+		ULONG size = sizeof(struct Item), i;
+		char *out;
+
+		from[0] = (STRPTR)e.Path; from[1] = (STRPTR)e.Name; from[2] = (STRPTR)e.Before;
+		for (i = 0; i < 3; i++) for (p = from[i]; *p; p++) size++;
+		it = AllocMem(size, MEMF_ANY);
+		if (!it) { FreeItems(*list); *list = NULL; return FALSE; }
+		it->allocSize = size;
+		it->type = e.Type; it->flags = e.Flags;
+		it->size = e.Size; it->checksum = e.Checksum;
+		out = it->text;
+		for (i = 0; i < 3; i++) {
+			STRPTR start = (STRPTR)out;
+			for (p = from[i]; *p; ) *out++ = *p++;
+			*out++ = '\0';
+			if (i == 0) it->path = start; else if (i == 1) it->name = start; else it->before = start;
+		}
+		it->next = *list;
+		*list = it;
+	}
+	return TRUE;
+}
+
+/* Undoes what is in the list, which has the last recorded item first: things
+ * are undone in the opposite order, a file before the drawer it is in. */
+static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 	ULONG *removedOut, ULONG *keptOut, ULONG *errorsOut, ULONG *modifiedOut)
 {
 	ULONG removed = 0, kept = 0, errors = 0, modified = 0;
-	LONG i, delErr = 0;
+	LONG delErr = 0;
+	struct Item *e;
 	APTR savedWindowPtr;
 
 	SuppressVolumeRequests(&savedWindowPtr);
 
-	for (i = count - 1; i >= 0; i--) {
-		struct NIFileEntry *e = &entries[i];
-
-		switch (e->Type) {
+	for (e = list; e; e = e->next) {
+		switch (e->type) {
 		case NI_ENTRY_ASSIGN:
 			if (!(flags & NIUF_DRYRUN))
-				AssignLock(e->Name, 0);
+				AssignLock(e->name, 0);
 			break;
 
 		case NI_ENTRY_FILE:
-			if ((e->Flags & NIF_SHARED) && II_IsReferenced(e->Path, pkgName)) {
+			if ((e->flags & NIF_SHARED) && II_IsReferenced(e->path, pkgName)) {
 				kept++;
 				break;
 			}
@@ -271,18 +292,18 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 				 * a config file). Computed even under NIUF_DRYRUN so a
 				 * PRETEND run's report is an accurate preview. */
 				BOOL mismatch = FALSE;
-				if (!(flags & NIUF_FORCE) && !(e->Checksum == 0 && e->Size == 0)) {
+				if (!(flags & NIUF_FORCE) && !(e->checksum == 0 && e->size == 0)) {
 					BOOL sumOk;
-					ULONG onDisk = ComputeChecksum(e->Path, &sumOk);
-					mismatch = sumOk && (onDisk != e->Checksum);
+					ULONG onDisk = ComputeChecksum(e->path, &sumOk);
+					mismatch = sumOk && (onDisk != e->checksum);
 				}
 				if (mismatch) {
 					modified++;
 				} else if (flags & (NIUF_DRYRUN | NIUF_KEEPFILES)) {
 					removed++;
-				} else if (DeleteFile(e->Path)) {
+				} else if (DeleteFile(e->path)) {
 					removed++;
-				} else if (!PathExists(e->Path)) {
+				} else if (!PathExists(e->path)) {
 					/* Already gone: the script itself renamed or
 					 * deleted it later on (rename/delete leave the
 					 * original ENTRY in place, see prim_fs.c), or the
@@ -297,9 +318,9 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 		case NI_ENTRY_DIR:
 			if (flags & (NIUF_DRYRUN | NIUF_KEEPFILES)) {
 				removed++;
-			} else if (DeleteFile(e->Path)) {
+			} else if (DeleteFile(e->path)) {
 				removed++;
-			} else if ((delErr = IoErr()), !PathExists(e->Path)) {
+			} else if ((delErr = IoErr()), !PathExists(e->path)) {
 				removed++;              /* already gone, see above */
 			} else if (delErr == ERROR_DIRECTORY_NOT_EMPTY) {
 				/* Still holds things that are not ours: a system
@@ -315,7 +336,7 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 		case NI_ENTRY_TOOLTYPE:
 			if (flags & NIUF_DRYRUN) {
 				removed++;
-			} else if (RevertTooltype(e->Path, e->Before)) {
+			} else if (RevertTooltype(e->path, e->before)) {
 				removed++;
 			} else {
 				errors++;
@@ -336,14 +357,14 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 				 * legitimately already gone, a false error rather than
 				 * a real one. */
 				BOOL supersededByLater = FALSE;
-				LONG k;
-				for (k = i + 1; k < count; k++) {
-					if (entries[k].Type == NI_ENTRY_STARTUP && StrEq(entries[k].Name, e->Name)) {
+				struct Item *k;
+				for (k = list; k != e; k = k->next) {
+					if (k->type == NI_ENTRY_STARTUP && StrEq(k->name, e->name)) {
 						supersededByLater = TRUE;
 						break;
 					}
 				}
-				if (supersededByLater || SD_RevertDiff(pkgName, e->Size)) { /* Size reused as DIFFID, see niapi.h */
+				if (supersededByLater || SD_RevertDiff(pkgName, e->size)) { /* Size reused as DIFFID, see niapi.h */
 					removed++;
 				} else {
 					errors++;
@@ -366,17 +387,12 @@ static VOID RevertEntriesInReverse(struct NIFileEntry *entries, LONG count, STRP
 
 LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallReport *reportOut)
 {
-	struct NIFileEntry *entries;
+	struct Item *items;
 	BPTR fh;
-	ULONG count = 0;
 	ULONG removed, kept, errors, modified;
-	BOOL aborted = FALSE;
+	BOOL ok, aborted = FALSE;
 
 	if (!pkgName)
-		return FALSE;
-
-	entries = AllocMem(sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES, MEMF_CLEAR);
-	if (!entries)
 		return FALSE;
 
 	fh = MI_OpenEntries(pkgName);
@@ -387,28 +403,17 @@ LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallRepo
 		 * entries are still in place, and LIST flags it as
 		 * [INSTALL INTERRUPTED] until it is dealt with; this is how. */
 		fh = MI_OpenAbortedEntries(pkgName);
-		if (!fh) {
-			FreeMem(entries, sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES);
+		if (!fh)
 			return FALSE;
-		}
 		aborted = TRUE;
 	}
-	while (count < NI_MAX_UNINSTALL_ENTRIES && MI_ReadNextEntry(fh, &entries[count]))
-		count++;
-	if (count >= NI_MAX_UNINSTALL_ENTRIES) {
-		/* Still more to read past the cap -- rather than silently
-		 * repeat the exact bug this cap was just raised to fix, say
-		 * so loudly: whatever's beyond this point won't be touched. */
-		struct NIFileEntry extra;
-		if (MI_ReadNextEntry(fh, &extra))
-			Printf("Warning: %s has more than %ld tracked items -- some may not be uninstalled.\n",
-				(ULONG)pkgName, (ULONG)NI_MAX_UNINSTALL_ENTRIES);
-	}
+	ok = ReadItems(fh, &items);
 	Close(fh);
+	if (!ok)
+		return FALSE;
 
-	RevertEntriesInReverse(entries, (LONG)count, pkgName, flags, &removed, &kept, &errors, &modified);
-
-	FreeMem(entries, sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES);
+	RevertItems(items, pkgName, flags, &removed, &kept, &errors, &modified);
+	FreeItems(items);
 
 	if (!(flags & NIUF_DRYRUN)) {
 		if (aborted)
@@ -439,23 +444,20 @@ LONG NI_UninstallPackageImpl(STRPTR pkgName, ULONG flags, struct NIUninstallRepo
  * installed" record worth keeping once it's been fully rolled back. */
 static VOID RollbackPartialByName(STRPTR pkgName)
 {
-	struct NIFileEntry *entries;
+	struct Item *items;
 	BPTR fh;
-	ULONG count = 0;
 	ULONG removed, kept, errors, modified;
+	BOOL ok;
 	char partialPath[NI_MAX_PATH];
 
-	entries = AllocMem(sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES, MEMF_CLEAR);
-	if (entries) {
-		fh = MI_OpenPartialEntries(pkgName);
-		if (fh) {
-			while (count < NI_MAX_UNINSTALL_ENTRIES && MI_ReadNextEntry(fh, &entries[count]))
-				count++;
-			Close(fh);
-
-			RevertEntriesInReverse(entries, (LONG)count, pkgName, 0, &removed, &kept, &errors, &modified);
-		}
-		FreeMem(entries, sizeof(struct NIFileEntry) * NI_MAX_UNINSTALL_ENTRIES);
+	fh = MI_OpenPartialEntries(pkgName);
+	if (fh) {
+		ok = ReadItems(fh, &items);
+		Close(fh);
+		if (!ok)
+			return;         /* the record stays, for another try */
+		RevertItems(items, pkgName, 0, &removed, &kept, &errors, &modified);
+		FreeItems(items);
 	}
 
 	/* Nothing worth archiving -- a fully rolled-back attempt leaves no

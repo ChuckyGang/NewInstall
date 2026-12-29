@@ -149,6 +149,12 @@ static VOID EnsureUserStartupIsSourced(VOID)
 	Close(fh);
 }
 
+static BOOL PutBlock(BPTR fh, STRPTR beginLine, STRPTR lines, STRPTR endLine)
+{
+	return !FPuts(fh, beginLine) && !FPuts(fh, (STRPTR)"\n") && !FPuts(fh, lines) &&
+	       !FPuts(fh, endLine) && !FPuts(fh, (STRPTR)"\n");
+}
+
 /* noinline: at -O2 this got inlined into PrimStartup and the register
  * allocator reused PrimStartup's own `marker` register (a2) for this
  * function's `inBlock` BOOL partway through the loop below, corrupting
@@ -162,7 +168,7 @@ static BOOL __attribute__((noinline)) ApplyStartupBlock(STRPTR marker, STRPTR co
 	BPTR inFh, outFh;
 	char line[SU_LINE_MAX];
 	char beginLine[SU_MARKER_LINE_MAX], endLine[SU_MARKER_LINE_MAX];
-	BOOL inBlock = FALSE, foundBlock = FALSE;
+	BOOL inBlock = FALSE, foundBlock = FALSE, lineStart = TRUE, ok = TRUE;
 
 	BuildBeginLine(beginLine, sizeof(beginLine), marker);
 	BuildEndLine(endLine, sizeof(endLine), marker);
@@ -175,33 +181,44 @@ static BOOL __attribute__((noinline)) ApplyStartupBlock(STRPTR marker, STRPTR co
 	}
 
 	if (inFh) {
-		while (ReadLine(inFh, line, sizeof(line))) {
-			if (!inBlock && StrEq(line, beginLine)) {
+		/* what is not ours is copied as it is, also lines that are longer
+		 * than the buffer */
+		while (FGets(inFh, line, sizeof(line) - 1)) {
+			BOOL starts = lineStart, begin, end;
+			ULONG n = 0;
+			while (line[n]) n++;
+			lineStart = n && line[n - 1] == '\n';
+			if (lineStart) line[n - 1] = '\0';
+			begin = starts && lineStart && StrEq(line, beginLine);
+			end = starts && StrEq(line, endLine);
+			if (lineStart) line[n - 1] = '\n';
+
+			if (!inBlock && begin) {
 				inBlock = TRUE;
 				foundBlock = TRUE;
-				FPuts(outFh, beginLine); FPuts(outFh, (STRPTR)"\n");
-				FPuts(outFh, commandText);
-				FPuts(outFh, endLine); FPuts(outFh, (STRPTR)"\n");
+				ok = PutBlock(outFh, beginLine, commandText, endLine) && ok;
 				continue;
 			}
 			if (inBlock) {
-				if (StrEq(line, endLine))
-					inBlock = FALSE;
+				if (end) inBlock = FALSE;
 				continue; /* skip all old lines within the block, markers included */
 			}
-			FPuts(outFh, line);
-			FPuts(outFh, (STRPTR)"\n");
+			if (FPuts(outFh, line)) ok = FALSE;
 		}
 		Close(inFh);
 	}
 
 	if (!foundBlock) {
-		FPuts(outFh, beginLine); FPuts(outFh, (STRPTR)"\n");
-		FPuts(outFh, commandText);
-		FPuts(outFh, endLine); FPuts(outFh, (STRPTR)"\n");
+		if (!lineStart && FPuts(outFh, (STRPTR)"\n")) ok = FALSE;
+		ok = PutBlock(outFh, beginLine, commandText, endLine) && ok;
 	}
 
-	Close(outFh);
+	/* a full disk must not cost the user their startup file */
+	if (!Close(outFh)) ok = FALSE;
+	if (!ok) {
+		DeleteFile((STRPTR)(STARTUP_TARGET ".new"));
+		return FALSE;
+	}
 
 	/* AmigaDOS's Rename() fails outright if the destination already
 	 * exists (see index_io.c's II_Rebuild() for how that was found) --

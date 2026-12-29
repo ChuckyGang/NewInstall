@@ -57,6 +57,12 @@ static VOID BuildSidecarPath(char *out, ULONG outSize, STRPTR pkgName)
 	out[i] = '\0';
 }
 
+static BOOL PutBlock(BPTR fh, STRPTR beginLine, STRPTR lines, STRPTR endLine)
+{
+	return !FPuts(fh, beginLine) && !FPuts(fh, (STRPTR)"\n") && !FPuts(fh, lines) &&
+	       !FPuts(fh, endLine) && !FPuts(fh, (STRPTR)"\n");
+}
+
 /* Rewrites S:User-Startup via a temp file + Delete()+Rename() (same
  * AmigaDOS Rename()-doesn't-overwrite workaround as manifest_io.c/
  * index_io.c). If newBlockLines is non-NULL, a block matching
@@ -69,7 +75,7 @@ static BOOL RewriteStartupSequence(STRPTR beginLine, STRPTR endLine, STRPTR newB
 {
 	BPTR inFh, outFh;
 	char line[SD_LINE_MAX];
-	BOOL inBlock = FALSE, foundBlock = FALSE;
+	BOOL inBlock = FALSE, foundBlock = FALSE, lineStart = TRUE, ok = TRUE;
 
 	inFh = Open((STRPTR)NI_STARTUP_TARGET, MODE_OLDFILE);
 	outFh = Open((STRPTR)(NI_STARTUP_TARGET ".new"), MODE_NEWFILE);
@@ -79,35 +85,45 @@ static BOOL RewriteStartupSequence(STRPTR beginLine, STRPTR endLine, STRPTR newB
 	}
 
 	if (inFh) {
-		while (MI_ReadLine(inFh, line, sizeof(line))) {
-			if (!inBlock && StrEq(line, beginLine)) {
+		/* what is not ours is copied as it is, also lines that are longer
+		 * than the buffer */
+		while (FGets(inFh, line, sizeof(line) - 1)) {
+			BOOL starts = lineStart, begin, end;
+			ULONG n = 0;
+			while (line[n]) n++;
+			lineStart = n && line[n - 1] == '\n';
+			if (lineStart) line[n - 1] = '\0';
+			begin = starts && lineStart && StrEq(line, beginLine);
+			end = starts && StrEq(line, endLine);
+			if (lineStart) line[n - 1] = '\n';
+
+			if (!inBlock && begin) {
 				inBlock = TRUE;
 				foundBlock = TRUE;
-				if (newBlockLines) {
-					FPuts(outFh, beginLine); FPuts(outFh, (STRPTR)"\n");
-					FPuts(outFh, newBlockLines);
-					FPuts(outFh, endLine); FPuts(outFh, (STRPTR)"\n");
-				}
+				if (newBlockLines) ok = PutBlock(outFh, beginLine, newBlockLines, endLine) && ok;
 				continue;
 			}
 			if (inBlock) {
-				if (StrEq(line, endLine))
-					inBlock = FALSE;
+				if (end) inBlock = FALSE;
 				continue; /* skip all old lines within the block, markers included */
 			}
-			FPuts(outFh, line);
-			FPuts(outFh, (STRPTR)"\n");
+			if (FPuts(outFh, line)) ok = FALSE;
 		}
 		Close(inFh);
 	}
 
 	if (newBlockLines && !foundBlock) {
-		FPuts(outFh, beginLine); FPuts(outFh, (STRPTR)"\n");
-		FPuts(outFh, newBlockLines);
-		FPuts(outFh, endLine); FPuts(outFh, (STRPTR)"\n");
+		if (!lineStart && FPuts(outFh, (STRPTR)"\n")) ok = FALSE;
+		ok = PutBlock(outFh, beginLine, newBlockLines, endLine) && ok;
 	}
 
-	Close(outFh);
+	if (!Close(outFh)) ok = FALSE;
+
+	/* a full disk must not cost the user their startup file */
+	if (!ok) {
+		DeleteFile((STRPTR)(NI_STARTUP_TARGET ".new"));
+		return FALSE;
+	}
 
 	if (!newBlockLines && !foundBlock) {
 		DeleteFile((STRPTR)(NI_STARTUP_TARGET ".new"));
@@ -250,7 +266,9 @@ BOOL SD_RevertDiff(STRPTR pkgName, ULONG diffId)
 			} else if (matching && StartsWith(line, (STRPTR)"MARKER=")) {
 				/* value may be empty ("MARKER="); an unnamed block still
 				 * has to be revertible - do not treat empty as "no record" */
-				MI_GetToken(line, (STRPTR)"MARKER", marker, sizeof(marker));
+				ULONG n;        /* it may have spaces in it: "MUI ASL" */
+				for (n = 0; line[n + 7] && n < sizeof(marker) - 1; n++) marker[n] = line[n + 7];
+				marker[n] = '\0';
 				found = TRUE;
 				break;
 			}
@@ -262,7 +280,7 @@ BOOL SD_RevertDiff(STRPTR pkgName, ULONG diffId)
 
 	BuildBeginLine(beginLine, sizeof(beginLine), marker);
 	BuildEndLine(endLine, sizeof(endLine), marker);
-	RewriteStartupSequence(beginLine, endLine, NULL);
+	RewriteStartupSequence(beginLine, endLine, NULL);  /* gone already: fine */
 	SD_DropRecord(pkgName, diffId);
 	SD_ForgetIfEmpty(pkgName);
 	return TRUE;

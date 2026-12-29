@@ -244,6 +244,44 @@ def main():
             errs.append("SYS:Ours, made by the installation, was left behind")
         results.append(("only our own drawers are deleted", errs, [], out))
 
+    # a big package with spaces in its name and in those of its startup lines,
+    # and a file that another package has as well
+    if True:
+        d = os.path.join(SYS, "big"); os.makedirs(os.path.join(d, "many"), exist_ok=True)
+        for i in range(700):
+            open(os.path.join(d, "many", f"file{i}.txt"), "w").write(str(i))
+        for f in ("both.library", "mine.library"):
+            open(os.path.join(d, f), "w").write("x")
+        us = os.path.join(SYS, "S", "User-Startup")
+        old = open(us, encoding="latin-1").read() if os.path.exists(us) else ""
+        long = "echo " + "long " * 100
+        open(us, "w", encoding="latin-1").write(long + "\n" + old)
+        was = open(us, encoding="latin-1").read()
+        open(os.path.join(d, "Big"), "w").write(
+            '(copyfiles (source "both.library") (dest "LIBS:"))\n'
+            '(copyfiles (source "mine.library") (dest "LIBS:"))\n'
+            '(copyfiles (source "many") (dest "SYS:BigOut") (all))\n'
+            '(startup "Big" (command "echo one\\n"))\n'
+            '(startup "Big ASL" (command "echo two\\n"))\n(complete)\n')
+        open(os.path.join(d, "Other"), "w").write(
+            '(copyfiles (source "both.library") (dest "LIBS:"))\n(complete)\n')
+        errs = []
+        run(["SCRIPT", "sys:big/Big", "APPNAME", "Big Pack 1.0"])
+        run(["SCRIPT", "sys:big/Other", "APPNAME", "Big"])
+        now = open(us, encoding="latin-1").read()
+        libs = os.path.join(SYS, "Libs") if os.path.isdir(os.path.join(SYS, "Libs")) else os.path.join(SYS, "libs")
+        if not os.path.exists(os.path.join(SYS, "BigOut", "file699.txt")): errs.append("not everything was installed")
+        if ";BEGIN Big ASL" not in now: errs.append("no startup lines")
+        rc, out = run(["UNINSTALL", "Big Pack 1.0"])
+        if not any("Errors: 0" in l for l in out): errs.append("UNINSTALL: " + " | ".join(out[-4:]))
+        if os.path.exists(os.path.join(SYS, "BigOut")): errs.append("files were left behind")
+        if open(us, encoding="latin-1").read() != was: errs.append("S:User-Startup is not what it was")
+        if os.path.exists(os.path.join(libs, "mine.library")): errs.append("its own library was kept")
+        if not os.path.exists(os.path.join(libs, "both.library")): errs.append("the library of another package was deleted")
+        run(["UNINSTALL", "Big"])
+        if os.path.exists(os.path.join(libs, "both.library")): errs.append("the last owner did not delete the library")
+        results.append(("big package, names with spaces, shared file", errs, [], out))
+
     # directory argument: installer given a DIRECTORY finds the install script
     # inside it (extensionless + looks-like-a-script), skipping decoys.
     if True:

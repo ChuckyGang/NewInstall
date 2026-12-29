@@ -9,15 +9,18 @@
 #include "manifest_io.h"
 #include "index_io.h"
 
-/* Fixed-size in-memory table while rebuilding -- plenty for a hobbyist
- * Amiga system's package count; revisit if that assumption ever breaks. */
-#define II_MAX_ENTRIES 512
-#define II_OWNERS_SIZE 256
+/* A line of the index has to fit the readers' buffer; when a file has more
+ * owners than fit, the first ones are enough to know that it is in use. */
+#define II_OWNERS_SIZE 200
+#define II_LINE_SIZE   (NI_MAX_PATH + II_OWNERS_SIZE + 64)
+#define II_BUCKETS     128
 
 struct IIEntry {
-	char  path[NI_MAX_PATH];
+	struct IIEntry *next;
+	ULONG allocSize;
 	ULONG refcount;
 	char  owners[II_OWNERS_SIZE];
+	char  path[1];
 };
 
 /* Case-insensitive, matching AmigaDOS's own established convention for
@@ -64,79 +67,85 @@ static ULONG DecToUlong(STRPTR s)
 	return v;
 }
 
-static struct IIEntry *FindOrAdd(struct IIEntry *entries, ULONG *count, STRPTR path)
+/* NULL only when there is no memory left. */
+static struct IIEntry *FindOrAdd(struct IIEntry **table, STRPTR path)
 {
-	ULONG i;
-	for (i = 0; i < *count; i++) {
-		if (StrEq(entries[i].path, path))
-			return &entries[i];
-	}
-	if (*count >= II_MAX_ENTRIES)
-		return NULL; /* table full -- silently stop tracking further new paths */
+	struct IIEntry *e;
+	ULONG hash = 0, len = 0;
+	STRPTR p;
 
-	{
-		ULONG j = 0;
-		STRPTR p;
-		for (p = path; *p && j < NI_MAX_PATH - 1;) entries[*count].path[j++] = *p++;
-		entries[*count].path[j] = '\0';
-	}
-	entries[*count].refcount = 0;
-	entries[*count].owners[0] = '\0';
-	return &entries[(*count)++];
+	for (p = path; *p; p++, len++)
+		hash = hash * 31 + (ULONG)((*p >= 'a' && *p <= 'z') ? *p - 32 : *p);
+	table += hash % II_BUCKETS;
+	for (e = *table; e; e = e->next)
+		if (StrEq(e->path, path))
+			return e;
+	e = AllocMem(sizeof(struct IIEntry) + len, MEMF_ANY);
+	if (!e)
+		return NULL;
+	e->allocSize = sizeof(struct IIEntry) + len;
+	e->refcount = 0;
+	e->owners[0] = '\0';
+	for (len = 0; path[len]; len++) e->path[len] = path[len];
+	e->path[len] = '\0';
+	e->next = *table;
+	*table = e;
+	return e;
 }
 
 static VOID AppendOwner(struct IIEntry *e, STRPTR pkgName)
 {
-	ULONG len = 0;
-	STRPTR p;
-	for (p = e->owners; *p; p++) len++;
-	if (len > 0 && len < II_OWNERS_SIZE - 1)
-		e->owners[len++] = ',';
-	for (p = pkgName; *p && len < II_OWNERS_SIZE - 1; p++)
-		e->owners[len++] = *p;
+	ULONG len = 0, n = 0;
+	while (e->owners[len]) len++;
+	while (pkgName[n]) n++;
+	if (len + n + 2 > II_OWNERS_SIZE)
+		return;
+	if (len) e->owners[len++] = ',';
+	for (n = 0; pkgName[n]; n++) e->owners[len++] = pkgName[n];
 	e->owners[len] = '\0';
 }
 
-static VOID ScanManifestIntoIndex(STRPTR pkgName, struct IIEntry *entries, ULONG *count)
+static BOOL ScanManifestIntoIndex(STRPTR pkgName, struct IIEntry **table)
 {
 	BPTR fh = MI_OpenEntries(pkgName);
 	struct NIFileEntry ent;
+	BOOL ok = TRUE;
 
 	if (!fh)
-		return;
+		return TRUE;
 
 	while (MI_ReadNextEntry(fh, &ent)) {
 		if (ent.Type == NI_ENTRY_FILE && (ent.Flags & NIF_SHARED)) {
-			struct IIEntry *e = FindOrAdd(entries, count, ent.Path);
-			if (e) {
-				e->refcount++;
-				AppendOwner(e, pkgName);
-			}
+			struct IIEntry *e = FindOrAdd(table, ent.Path);
+			if (!e) { ok = FALSE; break; }
+			e->refcount++;
+			AppendOwner(e, pkgName);
 		}
 	}
 
 	Close(fh);
+	return ok;
 }
 
 BOOL II_Rebuild(VOID)
 {
-	struct IIEntry *entries;
+	struct IIEntry **table, *e, *nx;
 	struct FileInfoBlock *fib;
-	ULONG count = 0;
+	ULONG i;
 	BPTR dirLock;
 	BPTR idxFh;
-	BOOL ok = FALSE;
+	BOOL ok = FALSE, complete = TRUE;
 
 	if (!MI_EnsureRoot())
 		return FALSE;
 
-	entries = AllocMem(sizeof(struct IIEntry) * II_MAX_ENTRIES, MEMF_CLEAR);
-	if (!entries)
+	table = AllocMem(sizeof(struct IIEntry *) * II_BUCKETS, MEMF_CLEAR);
+	if (!table)
 		return FALSE;
 
 	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
 	if (!fib) {
-		FreeMem(entries, sizeof(struct IIEntry) * II_MAX_ENTRIES);
+		FreeMem(table, sizeof(struct IIEntry *) * II_BUCKETS);
 		return FALSE;
 	}
 
@@ -158,48 +167,60 @@ BOOL II_Rebuild(VOID)
 							pkgName[i] = fib->fib_FileName[i];
 						pkgName[nameLen] = '\0';
 					}
-					ScanManifestIntoIndex(pkgName, entries, &count);
+					if (!ScanManifestIntoIndex(pkgName, table)) complete = FALSE;
 				}
 			}
 		}
 		UnLock(dirLock);
 	}
 
-	idxFh = Open((STRPTR)(NI_INDEX_DIR "/files.idx.new"), MODE_NEWFILE);
+	/* An index that misses files would let them be deleted while they are
+	 * still needed; rather keep the old one. */
+	idxFh = complete ? Open((STRPTR)(NI_INDEX_DIR "/files.idx.new"), MODE_NEWFILE) : 0;
 	if (idxFh) {
-		ULONG i;
-		for (i = 0; i < count; i++) {
-			if (entries[i].refcount > 0) {
+		for (i = 0; i < II_BUCKETS; i++)
+			for (e = table[i]; e; e = e->next) {
 				char num[12];
-				MI_FormatDec(entries[i].refcount, num);
+				MI_FormatDec(e->refcount, num);
 				FPuts(idxFh, (STRPTR)"PATH=\"");
-				FPuts(idxFh, entries[i].path);
+				FPuts(idxFh, e->path);
 				FPuts(idxFh, (STRPTR)"\" REFCOUNT=");
 				FPuts(idxFh, num);
 				FPuts(idxFh, (STRPTR)" OWNERS=");
-				FPuts(idxFh, entries[i].owners);
+				FPuts(idxFh, e->owners);
 				FPuts(idxFh, (STRPTR)"\n");
 			}
-		}
 		Close(idxFh);
-		/* AmigaDOS's Rename() -- unlike POSIX rename() -- fails outright
-		 * if the destination already exists rather than replacing it;
-		 * confirmed the hard way (every rebuild after the first silently
-		 * failed, leaving files.idx permanently stale). DeleteFile()
-		 * failing here just means there's no prior index yet, fine. */
+		/* Rename() does not replace a file that exists. */
 		DeleteFile((STRPTR)NI_INDEX_FILE);
 		ok = Rename((STRPTR)(NI_INDEX_DIR "/files.idx.new"), (STRPTR)NI_INDEX_FILE) != 0;
 	}
 
+	for (i = 0; i < II_BUCKETS; i++)
+		for (e = table[i]; e; e = nx) { nx = e->next; FreeMem(e, e->allocSize); }
+	FreeMem(table, sizeof(struct IIEntry *) * II_BUCKETS);
 	FreeMem(fib, sizeof(struct FileInfoBlock));
-	FreeMem(entries, sizeof(struct IIEntry) * II_MAX_ENTRIES);
 	return ok;
+}
+
+static STRPTR Owners(STRPTR line)
+{
+	static const char key[] = "\" REFCOUNT=";
+	STRPTR p, found = NULL;
+	ULONG i;
+	for (p = line; *p && !found; p++) {
+		for (i = 0; key[i] && p[i] == key[i]; i++) ;
+		if (!key[i]) found = p + i;
+	}
+	if (!found) return NULL;
+	for (p = found; *p && *p != '='; p++) ;
+	return *p ? p + 1 : NULL;
 }
 
 LONG II_GetRefCount(STRPTR path)
 {
 	BPTR fh;
-	char line[512];
+	char line[II_LINE_SIZE];
 	char tok[NI_MAX_PATH];
 	LONG result = 0;
 
@@ -223,9 +244,8 @@ LONG II_GetRefCount(STRPTR path)
 BOOL II_IsReferenced(STRPTR path, STRPTR excludingPkg)
 {
 	BPTR fh;
-	char line[512];
+	char line[II_LINE_SIZE];
 	char tok[NI_MAX_PATH];
-	char owners[II_OWNERS_SIZE];
 	BOOL result = FALSE;
 
 	fh = Open((STRPTR)NI_INDEX_FILE, MODE_OLDFILE);
@@ -234,8 +254,9 @@ BOOL II_IsReferenced(STRPTR path, STRPTR excludingPkg)
 
 	while (MI_ReadLine(fh, line, sizeof(line))) {
 		if (MI_GetToken(line, (STRPTR)"PATH", tok, sizeof(tok)) && StrEq(tok, path)) {
-			if (MI_GetToken(line, (STRPTR)"OWNERS", owners, sizeof(owners))) {
-				STRPTR p = owners;
+			/* the rest of the line: names may have spaces in them */
+			STRPTR p = Owners(line);
+			if (p) {
 				while (*p) {
 					char name[NI_MAX_NAME];
 					ULONG i = 0;
