@@ -559,7 +559,7 @@ static void RunFromWorkbench(struct WBStartup *wb)
 {
 	char path[NI_MAX_PATH];
 	BPTR con;
-	BOOL haveScript = FALSE;
+	BOOL haveScript = FALSE, manage = FALSE;
 	struct Process *me = (struct Process *)FindTask(NULL);
 	APTR savedWindowPtr = me->pr_WindowPtr;
 
@@ -625,6 +625,8 @@ static void RunFromWorkbench(struct WBStartup *wb)
 				STRPTR defUser = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"DEFUSER");
 				STRPTR minUser = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"MINUSER");
 
+				/* our own "Installed Software" icon */
+				manage = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"INSTALLED") != NULL;
 				appName = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"APPNAME");
 				language = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"LANGUAGE");
 				userLevel = defUser;
@@ -670,8 +672,12 @@ static void RunFromWorkbench(struct WBStartup *wb)
 			CloseLibrary(IconBase);
 		}
 
-		RunScript((STRPTR)path, appName, language, userLevel);
-	} else if (!CmdManage()) {
+		if (!manage)
+			RunScript((STRPTR)path, appName, language, userLevel);
+	} else
+		manage = TRUE;
+
+	if (manage && !CmdManage()) {
 		NILogConsole(TRUE);
 		PrintBuildStamp();
 		printVersion();
