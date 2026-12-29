@@ -27,7 +27,8 @@ struct NIWatched {
 	struct NIWatched *next;
 	ULONG size, sum;
 	char  backup[64];
-	char  path[NI_MAX_PATH];
+	char  path[NI_MAX_PATH];        /* with the volume's name */
+	char  named[NI_MAX_PATH];       /* as the script wrote it */
 };
 
 /* The opaque APTR NI_BeginInstall() hands back -- shared between
@@ -44,7 +45,6 @@ struct NISession {
 	ULONG backupNumber;
 	struct NIKnownFile *made;       /* drawers this installation has made */
 	BOOL  commandsRun;
-	struct DateStamp started;
 	struct NIWatched *watched;
 	BOOL  startupEdited;            /* S:User-Startup has our own lines */
 };

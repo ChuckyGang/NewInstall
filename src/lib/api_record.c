@@ -38,15 +38,13 @@ static BOOL StrEqCI(STRPTR a, STRPTR b)
 
 /* Uninstalling runs in another drawer: a path without a volume or assign gets
  * the current one put in front. */
-static STRPTR Absolute(STRPTR path, char *out)
+static STRPTR FullName(STRPTR path, char *out)
 {
 	char dir[NI_MAX_PATH];
-	STRPTR p;
 	ULONG n;
 	BPTR lock;
 	BOOL ok;
 
-	for (p = path; *p; p++) if (*p == ':') return path;
 	n = (ULONG)(PathPart(path) - path);
 	if (n >= sizeof(dir)) return path;
 	CopyMem(path, dir, n);
@@ -58,6 +56,13 @@ static STRPTR Absolute(STRPTR path, char *out)
 	ok = NameFromLock(lock, (STRPTR)out, NI_MAX_PATH) && AddPart((STRPTR)out, FilePart(path), NI_MAX_PATH);
 	UnLock(lock);
 	return ok ? (STRPTR)out : path;
+}
+
+static STRPTR Absolute(STRPTR path, char *out)
+{
+	STRPTR p;
+	for (p = path; *p; p++) if (*p == ':') return path;
+	return FullName(path, out);
 }
 
 BOOL NI_RecordDir(APTR session, STRPTR path)
@@ -291,7 +296,7 @@ static BOOL StartsWithCI(STRPTR s, const char *upper)
 }
 
 /* 0: nothing there, 1: a file, 2: a drawer or a device */
-static UWORD KindAndSize(STRPTR path, ULONG *size, struct DateStamp *date)
+static UWORD KindAndSize(STRPTR path, ULONG *size)
 {
 	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
 	BPTR lock = fib ? Lock(path, ACCESS_READ) : 0;
@@ -301,7 +306,6 @@ static UWORD KindAndSize(STRPTR path, ULONG *size, struct DateStamp *date)
 		if (Examine(lock, fib) && fib->fib_DirEntryType < 0) {
 			kind = 1;
 			*size = (ULONG)fib->fib_Size;
-			if (date) *date = fib->fib_Date;
 		}
 		UnLock(lock);
 	}
@@ -313,20 +317,25 @@ static VOID Watch(struct NISession *sess, STRPTR path)
 {
 	struct NIWatched *w;
 	struct NIKnownFile *k = FindKnown(sess, path);
+	char full[NI_MAX_PATH];
+	STRPTR named;
 	ULONG size = 0, pos = 0;
-	struct DateStamp date;
 	UWORD kind;
 
 	if (k && k->own) return;
+	/* S:User-Startup and SYS:S/User-Startup are one file, and an assign the
+	 * script has made is gone when this is put on record */
+	named = path;
+	path = FullName(path, full);
 	for (w = sess->watched; w; w = w->next)
 		if (StrEqCI((STRPTR)w->path, path)) return;
-	kind = KindAndSize(path, &size, &date);
-	/* newer than the start: an earlier command has made it */
-	if (kind == 1 && CompareDates(&date, &sess->started) < 0) kind = 0;
+	kind = KindAndSize(path, &size);
 	if (kind == 2 || size > WATCH_MAX_SIZE) return;
 	w = AllocMem(sizeof(struct NIWatched), MEMF_CLEAR);
 	if (!w) return;
 	AppendStr(w->path, &pos, sizeof(w->path), path);
+	pos = 0;
+	AppendStr(w->named, &pos, sizeof(w->named), named);
 	if (kind == 1 && (!KeepCopy(sess, path, w->backup) || !FC_Checksum(path, &w->size, &w->sum))) {
 		FreeMem(w, sizeof(struct NIWatched));
 		return;
@@ -373,14 +382,17 @@ static VOID WatchCommand(struct NISession *sess, STRPTR cmd)
 static VOID RecordWatched(struct NISession *sess)
 {
 	struct NIWatched *w;
+	char startup[NI_MAX_PATH];
+	STRPTR userStartup = FullName((STRPTR)"S:User-Startup", startup);
 	for (w = sess->watched; w; w = w->next) {
 		ULONG size = 0, sum = 0;
-		UWORD kind = KindAndSize((STRPTR)w->path, &size, NULL);
+		UWORD kind = KindAndSize((STRPTR)w->path, &size);
 		struct NIKnownFile *k = FindKnown(sess, (STRPTR)w->path);
+		if (!k || !k->own) k = FindKnown(sess, (STRPTR)w->named);
 		BOOL changed = kind == 1 && FC_Checksum((STRPTR)w->path, &size, &sum) &&
 			(!w->backup[0] || size != w->size || sum != w->sum);
 		if (k && k->own) changed = FALSE;       /* on record in the usual way */
-		else if (sess->startupEdited && StrEqCI((STRPTR)w->path, (STRPTR)"S:User-Startup")) changed = FALSE;
+		else if (sess->startupEdited && StrEqCI((STRPTR)w->path, userStartup)) changed = FALSE;
 		else if (kind == 0 && w->backup[0]) changed = TRUE;
 		if (!changed) {
 			if (w->backup[0]) { SetProtection((STRPTR)w->backup, 0); DeleteFile((STRPTR)w->backup); }

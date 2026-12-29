@@ -344,6 +344,7 @@ def main():
         ss = os.path.join(SYS, "S", "Startup-Sequence")
         had = open(ss, encoding="latin-1").read() if os.path.exists(ss) else None
         put(ss, "old start\n")
+        us_was = open(us, encoding="latin-1").read()
         lib = os.path.join(SYS, "Old.lib"); put(lib, "old lib")
         put(os.path.join(d, "Install"),
             '(set log "")\n(procedure P one two (set log (cat log one "," two ";")))\n(P "x" "y")(P "z")\n'
@@ -353,10 +354,11 @@ def main():
             '(copyfiles (source "a" (dest "SYS:ParOut/nest") (optional "nofail")))\n'
             '(copyfiles (source "a") (if 0 (dest "SYS:ParOut/no") (dest "SYS:ParOut/els")) ((infos) (newname "neu")))\n'
             '(copyfiles (source "a") (dest "SYS:ParOut") (newname "SYS:ParOut/abs"))\n'
-            '(copyfiles (source "a") (dest "") (newname "rel"))\\n'
+            '(copyfiles (source "a") (dest "") (newname "rel"))\n'
             '(copylib (source "a") (dest "SYS:ParOut"))\n(copylib (source "lib") (dest "SYS:ParOut"))\n'
             '(run "C:Copy sys:par/dir SYS:ParOut/cmd ALL >NIL:")\n'
             '(run "C:Copy sys:par/a S:Startup-Sequence >NIL:")\n'
+            '(startup "Par" (command "echo par"))\n(run "C:Copy SYS:S/User-Startup SYS:ParOut/us >NIL:")\n'
             '(run "C:Copy sys:par/a SYS:Old.lib >NIL:")\n(run "C:Copy sys:par/a SYS:New.lib >NIL:")\n'
             '(textfile (dest "SYS:ParOut/log") (append log))\n(exit (quiet))\n')
         errs = []
@@ -373,6 +375,7 @@ def main():
         rc, out = run(["UNINSTALL", "par"])
         if not any("Errors: 0" in l for l in out): errs.append("UNINSTALL: " + " | ".join(out[-4:]))
         if open(ss).read() != "old start\n": errs.append("the old Startup-Sequence is not back")
+        if not os.path.exists(us) or open(us, encoding="latin-1").read() != us_was: errs.append("S:User-Startup is not what it was")
         if open(lib).read() != "old lib": errs.append("the file that a command overwrote is not back")
         if os.path.exists(os.path.join(SYS, "New.lib")): errs.append("New.lib left behind")
         if os.path.exists(os.path.join(w, "cmd")): errs.append("what a command unpacked was left behind")

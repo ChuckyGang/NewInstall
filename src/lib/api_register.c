@@ -54,7 +54,6 @@ APTR NI_BeginInstall(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
 	}
 
 	sess->fh = fh;
-	DateStamp(&sess->started);
 	{
 		ULONG i = 0;
 		STRPTR p;

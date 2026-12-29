@@ -24,15 +24,26 @@ static BOOL NameGreater(STRPTR a, STRPTR b)
 	}
 }
 
+static BOOL Starts(STRPTR s, char *with)
+{
+	while (*with) if (*s++ != *with++) return FALSE;
+	return TRUE;
+}
+
+static BOOL Same(STRPTR a, STRPTR b)
+{
+	return !NameGreater(a, b) && !NameGreater(b, a);
+}
+
 static VOID ListLeftovers(STRPTR pkgName)
 {
-	char newest[NI_MAX_PATH], path[NI_MAX_PATH], line[300];
+	char newest[NI_MAX_PATH], path[NI_MAX_PATH], line[300], back[300];
 	BPTR lock, fh;
 	struct FileInfoBlock *fib;
 	ULONG plen = 0, i;
 
 	while (pkgName[plen]) plen++;
-	newest[0] = '\0';
+	newest[0] = back[0] = '\0';
 	lock = Lock((STRPTR)NI_ARCHIVE_DIR, ACCESS_READ);
 	if (!lock) return;
 	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
@@ -58,7 +69,7 @@ static VOID ListLeftovers(STRPTR pkgName)
 	UnLock(lock);
 	if (!newest[0]) return;
 
-	{ ULONG k = 0; STRPTR p;
+	{ ULONG k = 0; STRPTR p; /* its full name */
 	  for (p = (STRPTR)NI_ARCHIVE_DIR; *p && k < sizeof(path) - 2;) path[k++] = *p++;
 	  path[k++] = '/';
 	  for (p = (STRPTR)newest; *p && k < sizeof(path) - 1;) path[k++] = *p++;
@@ -74,6 +85,12 @@ static VOID ListLeftovers(STRPTR pkgName)
 		if (!pathStart) continue;
 		for (pathEnd = pathStart; *pathEnd && *pathEnd != '"'; pathEnd++) ;
 		*pathEnd = '\0';
+		/* a file that was there before is there again: no surprise */
+		if (Starts((STRPTR)line, "ENTRY TYPE=REPLACED")) {
+			for (i = 0; (back[i] = pathStart[i]); i++) ;
+			continue;
+		}
+		if (Starts((STRPTR)line, "ENTRY TYPE=ASSIGN") || Same(pathStart, (STRPTR)back)) continue;
 		{
 			struct Process *me = (struct Process *)FindTask(NULL);
 			APTR savedWin = me->pr_WindowPtr;

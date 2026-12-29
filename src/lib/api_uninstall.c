@@ -395,6 +395,39 @@ static BOOL ReadItems(BPTR fh, struct Item **list)
 	return TRUE;
 }
 
+static BOOL SameName(STRPTR a, STRPTR b)
+{
+	for (;; a++, b++) {
+		char x = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+		char y = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+		if (x != y) return FALSE;
+		if (!x) return TRUE;
+	}
+}
+
+/* The files the Amiga boots with are never deleted, whatever the record says,
+ * unless the old one is there to be put back. */
+static BOOL IsBootFile(struct Item *list, struct Item *file)
+{
+	static STRPTR names[] = { (STRPTR)"S:Startup-Sequence", (STRPTR)"S:User-Startup", NULL };
+	BPTR lock, other;
+	BOOL boot = FALSE;
+	UWORD i;
+	for (i = 0; names[i]; i++) {
+		if (!SameName(FilePart(file->path), FilePart(names[i]))) continue;
+		lock = Lock(file->path, ACCESS_READ);
+		other = Lock(names[i], ACCESS_READ);
+		boot = lock && other && SameLock(lock, other) == LOCK_SAME;
+		if (other) UnLock(other);
+		if (lock) UnLock(lock);
+		break;
+	}
+	for (; boot && list; list = list->next)
+		if (list->type == NI_ENTRY_REPLACED && StrEq(list->path, file->path) && PathExists(list->from))
+			boot = FALSE;
+	return boot;
+}
+
 /* Undoes what is in the list, which has the last recorded item first: things
  * are undone in the opposite order, a file before the drawer it is in. */
 static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
@@ -437,6 +470,7 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 					ULONG onDisk = ComputeChecksum(e->path, &sumOk);
 					mismatch = sumOk && (onDisk != e->checksum);
 				}
+				if (IsBootFile(list, e)) mismatch = TRUE;
 				if (mismatch) {
 					modified++;
 				} else if (flags & (NIUF_DRYRUN | NIUF_KEEPFILES)) {
