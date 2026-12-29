@@ -2,6 +2,8 @@
 
 #include "env.h"
 
+char NI_Unset[1] = { 0 };
+
 /* Variable names are compared case-insensitively: real Installer scripts
  * mix cases freely - DeliTracker II keys its whole language block on
  * `(= @LANGUAGE "english")` while the interpreter pre-sets `@language`,
@@ -41,13 +43,15 @@ VOID EnvSet(struct NIEnv *env, STRPTR name, STRPTR value)
 	for (i = 0; i < env->count; i++) {
 		if (StrEq(env->entries[i].name, name)) {
 			StrCpyBounded(env->entries[i].value, value, NI_ENV_VALUE_MAX);
+			env->entries[i].unset = value == (STRPTR)NI_Unset;
 			return;
 		}
 	}
-	if (env->count >= NI_ENV_MAX)
+	if (env->count >= NI_ENV_MAX || value == (STRPTR)NI_Unset)
 		return;
 	StrCpyBounded(env->entries[env->count].name, name, NI_ENV_NAME_MAX);
 	StrCpyBounded(env->entries[env->count].value, value, NI_ENV_VALUE_MAX);
+	env->entries[env->count].unset = FALSE;
 	env->count++;
 }
 
@@ -56,9 +60,9 @@ STRPTR EnvGet(struct NIEnv *env, STRPTR name)
 	ULONG i;
 	for (i = 0; i < env->count; i++) {
 		if (StrEq(env->entries[i].name, name))
-			return env->entries[i].value;
+			return env->entries[i].unset ? (STRPTR)NI_Unset : (STRPTR)env->entries[i].value;
 	}
-	return (STRPTR)"";
+	return (STRPTR)NI_Unset;
 }
 
 BOOL EnvHas(struct NIEnv *env, STRPTR name)
@@ -66,7 +70,7 @@ BOOL EnvHas(struct NIEnv *env, STRPTR name)
 	ULONG i;
 	for (i = 0; i < env->count; i++) {
 		if (StrEq(env->entries[i].name, name))
-			return TRUE;
+			return !env->entries[i].unset;
 	}
 	return FALSE;
 }

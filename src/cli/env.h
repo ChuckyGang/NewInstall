@@ -47,6 +47,7 @@
 struct NIEnvEntry {
 	char name[NI_ENV_NAME_MAX];
 	char value[NI_ENV_VALUE_MAX];
+	BOOL unset;     /* was given the value of an unset variable */
 };
 
 struct NIEnv {
@@ -61,15 +62,16 @@ VOID EnvInit(struct NIEnv *env);
  * that no real script should hit it). */
 VOID EnvSet(struct NIEnv *env, STRPTR name, STRPTR value);
 
-/* Returns "" (never NULL) for an unset variable, so callers can use the
- * result directly without a NULL check. */
+/* The value of a variable that was never set: reads as "", but is told
+ * apart by its address, because it compares as the number 0 and not as an
+ * empty string. */
+extern char NI_Unset[];
+
+/* Returns NI_Unset (never NULL) for an unset variable, so callers can use
+ * the result directly without a NULL check. */
 STRPTR EnvGet(struct NIEnv *env, STRPTR name);
 
-/* Distinguishes "never set" from "set to an empty string" -- needed so
- * Eval()'s bare-symbol case (see eval.c) can tell a real variable read
- * apart from a self-evaluating literal/constant symbol that was never
- * assigned (e.g. `ALL`, `TRUE`, or any primitive/procedure name used as
- * a plain argument). */
+/* Distinguishes "never set" from "set to an empty string". */
 BOOL EnvHas(struct NIEnv *env, STRPTR name);
 
 #endif /* ENV_H */

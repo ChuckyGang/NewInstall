@@ -293,14 +293,14 @@ STRPTR PrimEarlier(struct EvalCtx *ctx, struct SExpr *call)
 	LONG maj1, min1, maj2, min2;
 
 	if (call->nchild < 3)
-		return (STRPTR)"FALSE";
+		return (STRPTR)"0";
 	v1 = Eval(ctx, call->u.children[1]);
 	v2 = Eval(ctx, call->u.children[2]);
 
 	ParseVersion(v1, &maj1, &min1);
 	ParseVersion(v2, &maj2, &min2);
 
-	return (maj1 < maj2 || (maj1 == maj2 && min1 < min2)) ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
+	return (maj1 < maj2 || (maj1 == maj2 && min1 < min2)) ? (STRPTR)"1" : (STRPTR)"0";
 }
 
 STRPTR PrimGetsize(struct EvalCtx *ctx, struct SExpr *call)
@@ -715,9 +715,7 @@ STRPTR PrimPatmatch(struct EvalCtx *ctx, struct SExpr *call)
 }
 
 /* (symbolval <symbolname>) -- V42.9, per the guide's "f_symbolval"
- * node: evaluate the name expression, read the variable it names. The
- * leading-'#' strip matches the lexer's own `#var' normalization --
- * see PrimSymbolset's NormSymName comment in prim_control.c. */
+ * node: evaluate the name expression, read the variable it names. */
 STRPTR PrimSymbolval(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR name;
@@ -725,8 +723,6 @@ STRPTR PrimSymbolval(struct EvalCtx *ctx, struct SExpr *call)
 	if (call->nchild < 2)
 		return (STRPTR)"";
 	name = Eval(ctx, call->u.children[1]);
-	if (*name == '#')
-		name++;
 	return EnvGet(ctx->env, name);
 }
 

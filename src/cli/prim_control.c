@@ -185,13 +185,8 @@ STRPTR PrimAbort(struct EvalCtx *ctx, struct SExpr *call)
  * so a script's own informational messages (e.g. ClassAct's
  * "#caprefs-message" explaining CAPrefs before installing it) scrolled
  * past unread rather than actually stopping for acknowledgement, unlike
- * real Installer's own popup. The guide also documents a novice-level
- * suppression ("not printed at user level 0 unless `all' is
- * specified") -- skipped here, same as `startup's own confirm dialog
- * (see prim_startup.c's ShowStartupConfirm comment): this interpreter
- * deliberately has no auto-skip-by-user-level behavior anywhere, so
- * this always shows the popup rather than replicating level-gating
- * done nowhere else in this codebase.
+ * real Installer's own popup. A novice
+ * only sees the messages marked `(all)'; the others go to the log.
  *
  * `(message <string> <string> ... <parameters>)` takes MULTIPLE string
  * arguments to concatenate, same as `exit` (see PrimExit's own comment
@@ -211,14 +206,17 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 	UWORD i;
 	STRPTR msg;
 	struct Library *IntuitionBase;
+	BOOL all = FALSE;
 
 	for (i = 1; buf && i < call->nchild; i++) {
 		struct SExpr *child = call->u.children[i];
 		STRPTR s;
 		if (child->type == SX_LIST && child->nchild == 1 &&
 		    child->u.children[0]->type == SX_SYMBOL &&
-		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"all"))
+		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"all")) {
+			all = TRUE;
 			continue; /* the (all) flag itself, not message text */
+		}
 		if (child->type == SX_LIST && child->nchild >= 1 &&
 		    child->u.children[0]->type == SX_SYMBOL &&
 		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"help"))
@@ -230,6 +228,11 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 	if (buf)
 		buf[pos] = '\0';
 	msg = buf ? (STRPTR)buf : (STRPTR)"";
+
+	if (!all && EnvGet(ctx->env, (STRPTR)"@user-level")[0] == '0') {
+		NILogPrintf("%s\n", (ULONG)msg);
+		return msg;
+	}
 
 	if (UI_IsOpen()) {
 		NILogPrintf("%s\n", (ULONG)msg);
@@ -278,9 +281,7 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
  * some authors include in their OWN variable names (the guide's own
  * style advice: "select a prefix like `#'... to avoid collisions"), not
  * syntax. So the target here can be a plain SX_SYMBOL (the overwhelming
- * real-world case) or SX_VARREF (this project's lexer still tokenizes a
- * leading `#` as VARREF, harmlessly -- both name the same kind of
- * variable, see eval.c's Eval() SX_SYMBOL/SX_VARREF case). */
+ * real-world case) or SX_VARREF (a name that starts with `#`). */
 /* Per the guide's "s_set" node: `(set <varname> <value> [<varname2>
  * <value2> ...])` -- MULTIPLE name/value pairs in one call, returning
  * the value of the LAST assignment. The single-pair form is just the
@@ -302,17 +303,6 @@ STRPTR PrimSet(struct EvalCtx *ctx, struct SExpr *call)
 	return value;
 }
 
-/* The lexer strips the leading `#' off a `#var' token, so a variable
- * named dynamically -- via symbolset/symbolval's evaluated name string,
- * e.g. `(symbolset "#lang0" ...)` -- must be normalized the same way,
- * or the stored name ("#lang0") and a later literal `#lang0` read
- * (looked up as "lang0") would silently never match. `@' names are NOT
- * stripped (the lexer keeps those intact in bareword symbols). */
-static STRPTR NormSymName(STRPTR s)
-{
-	return (*s == '#') ? s + 1 : s;
-}
-
 /* (symbolset <symbolname> <value> [...]) -- V42.9, per the guide's
  * "s_symbolset" node: like `set', but each NAME is itself an evaluated
  * expression (dynamic variable names, e.g. building "#lang0"/"#lang1"
@@ -326,7 +316,7 @@ STRPTR PrimSymbolset(struct EvalCtx *ctx, struct SExpr *call)
 		STRPTR name = Eval(ctx, call->u.children[i]);
 		value = Eval(ctx, call->u.children[i + 1]);
 		if (*name)
-			EnvSet(ctx->env, NormSymName(name), value);
+			EnvSet(ctx->env, name, value);
 	}
 	return value;
 }
@@ -346,6 +336,8 @@ STRPTR PrimUser(struct EvalCtx *ctx, struct SExpr *call)
 		return EnvGet(ctx->env, (STRPTR)"@user-level");
 
 	arg = Eval(ctx, call->u.children[1]);
+	if (arg == (STRPTR)NI_Unset && call->u.children[1]->type == SX_SYMBOL)
+		arg = call->u.children[1]->u.text;      /* (user expert) */
 	if (arg[0] >= '0' && arg[0] <= '2' && !arg[1])
 		level = arg[0] - '0';
 	else if ((arg[0] == 'n' || arg[0] == 'N'))
@@ -388,7 +380,7 @@ STRPTR PrimIf(struct EvalCtx *ctx, struct SExpr *call)
 		return Eval(ctx, call->u.children[2]);
 	if (call->nchild >= 4)
 		return Eval(ctx, call->u.children[3]);
-	return (STRPTR)"";
+	return (STRPTR)NI_Unset;
 }
 
 /* while/until/foreach take an arbitrary number of body statements
@@ -596,19 +588,16 @@ STRPTR PrimWorking(struct EvalCtx *ctx, struct SExpr *call)
  * unregistered -- every real script's `(debug ...)` diagnostic call
  * (ToolManager's own script uses several) printed a spurious "Unknown
  * primitive: debug" line instead of anything useful. The <NIL> case
- * needs checking EnvHas() directly per-argument (bypassing the generic
- * bareword-symbol fallback in Eval(), which returns the token's own
- * literal text for an unset #/@ variable, not "<NIL>"). */
+ * needs checking for NI_Unset. */
 STRPTR PrimDebug(struct EvalCtx *ctx, struct SExpr *call)
 {
 	UWORD i;
 	for (i = 1; i < call->nchild; i++) {
 		struct SExpr *arg = call->u.children[i];
 		STRPTR val;
-		if ((arg->type == SX_VARREF || arg->type == SX_VAR) && !EnvHas(ctx->env, arg->u.text))
+		val = Eval(ctx, arg);
+		if (val == (STRPTR)NI_Unset)
 			val = (STRPTR)"<NIL>";
-		else
-			val = Eval(ctx, arg);
 		if (i > 1)
 			NILogOnly(" ");
 		NILogOnly("%s", (ULONG)val);

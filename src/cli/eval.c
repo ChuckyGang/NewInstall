@@ -210,12 +210,6 @@ static struct PrimDef PrimTable[] = {
 	{ NULL, NULL }
 };
 
-static BOOL StrEq(STRPTR a, STRPTR b)
-{
-	while (*a && *a == *b) { a++; b++; }
-	return *a == *b;
-}
-
 /* Case-insensitive: real Installer scripts write these operator/logical
  * keywords in both cases (confirmed via corpus survey -- e.g. `AND` and
  * `and`, `BITAND` and `bitand`, `IN` and `in` all appear in real
@@ -492,17 +486,28 @@ STRPTR Eval(struct EvalCtx *ctx, struct SExpr *expr)
 		return expr->u.text;
 	case SX_SYMBOL:
 	case SX_VARREF:
-		/* Real Installer has no read-sigil at all (confirmed against
-		 * the actual public Installer.guide -- see PrimSet's comment
-		 * in prim_control.c): a bareword symbol IS a variable read if
-		 * a variable by that exact name was ever `set`, and only
-		 * falls back to being its own literal text (a self-evaluating
-		 * constant, e.g. `ALL`/`TRUE`, or a name nothing ever set) if
-		 * no such variable exists. This is what makes real scripts'
-		 * `(if (< exec-version 37) ...)`-style bare reads work. */
-		return EnvHas(ctx->env, expr->u.text) ? EnvGet(ctx->env, expr->u.text) : (STRPTR)expr->u.text;
-	case SX_VAR:
-		return EnvGet(ctx->env, expr->u.text);
+		/* Every bare word is a variable ('#' and '@' are part of its
+		 * name). One that was never set is empty in a text and 0 in a
+		 * comparison; TRUE and FALSE are 1 and 0. */
+		if (EnvHas(ctx->env, expr->u.text))
+			return EnvGet(ctx->env, expr->u.text);
+		if (StrEqCI(expr->u.text, (STRPTR)"TRUE"))
+			return (STRPTR)"1";
+		if (StrEqCI(expr->u.text, (STRPTR)"FALSE"))
+			return (STRPTR)"0";
+		return (STRPTR)NI_Unset;
+	case SX_VAR: {
+		/* $name, this interpreter's own way to read a variable */
+		char hash[NI_ENV_NAME_MAX];
+		ULONG n = 0;
+		STRPTR p = expr->u.text;
+		if (EnvHas(ctx->env, p))
+			return EnvGet(ctx->env, p);
+		hash[n++] = '#';
+		while (*p && n < sizeof(hash) - 1) hash[n++] = *p++;
+		hash[n] = '\0';
+		return EnvGet(ctx->env, (STRPTR)hash);
+	}
 	case SX_NUMBER:
 		return FormatNumber(ctx->arena, expr->u.number);
 	case SX_LIST:
@@ -512,24 +517,10 @@ STRPTR Eval(struct EvalCtx *ctx, struct SExpr *expr)
 	}
 }
 
+/* The number 0 and an empty string are false, any other text is true. */
 BOOL IsTruthy(STRPTR s)
 {
-	if (StrEq(s, (STRPTR)"TRUE"))
-		return TRUE;
-	/* Negative numbers are nonzero, i.e. TRUE -- the previous
-	 * digits-only check silently made every "-1"-style value FALSE
-	 * (e.g. foreach's @each-type is negative for files, and protect's
-	 * documented get-failure result is -1). */
-	if (s[0] == '-' && s[1] >= '1' && s[1] <= '9')
-		return TRUE;
-	if (s[0] >= '0' && s[0] <= '9') {
-		while (*s) {
-			if (*s != '0')
-				return TRUE;
-			s++;
-		}
-	}
-	return FALSE;
+	return s[0] && !(s[0] == '0' && !s[1]);
 }
 
 /* Per the real, public Installer.guide: a keyword parameter like

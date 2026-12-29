@@ -475,8 +475,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 
 	/* @user-level (0 novice, 1 average, 2 expert): the DEFUSER/MINUSER
 	 * tooltype or argument until the startup screen has been answered.
-	 * Which questions are asked does not depend on it here -- this
-	 * interpreter always asks -- but scripts look at it themselves. */
+	 * At novice level nothing is asked; scripts look at it as well. */
 	ctx.defLevel = ParseUserLevel(userLevel);
 	ctx.minLevel = runOptions.minLevel;
 	if (ctx.defLevel < ctx.minLevel)

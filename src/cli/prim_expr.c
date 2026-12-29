@@ -14,8 +14,7 @@
  *
  * All results are formatted back through this interpreter's "everything
  * is a string" value model (see eval.h) -- comparisons/logical ops
- * return "1"/"0" (IsTruthy treats any nonzero decimal number string as
- * TRUE, matching the doc's own `(set #flag 0)` FALSE convention),
+ * return "1"/"0" and look at the number in their arguments,
  * arithmetic/bitwise ops return a decimal string via FormatNumber.
  */
 #include <exec/types.h>
@@ -36,7 +35,7 @@ static BOOL LooksNumeric(STRPTR s)
 {
 	if (*s == '-')
 		s++;
-	if (!*s)
+	if (!*s || (*s == '0' && s[1]))         /* "05" is a text, not 5 */
 		return FALSE;
 	while (*s) {
 		if (*s < '0' || *s > '9')
@@ -55,9 +54,11 @@ static BOOL LooksNumeric(STRPTR s)
  * crashing). */
 static LONG CompareValues(STRPTR a, STRPTR b)
 {
+	if (a == (STRPTR)NI_Unset) a = (STRPTR)"0";
+	if (b == (STRPTR)NI_Unset) b = (STRPTR)"0";
 	if (LooksNumeric(a) && LooksNumeric(b)) {
 		LONG na = ParseNum(a), nb = ParseNum(b);
-		return na - nb;
+		return na < nb ? -1 : na > nb;
 	}
 	while (*a && *a == *b) { a++; b++; }
 	return (LONG)(UBYTE)*a - (LONG)(UBYTE)*b;
@@ -131,13 +132,17 @@ STRPTR PrimDiv(struct EvalCtx *ctx, struct SExpr *call)
  * default mask pre-checked ONLY "System files" instead of all four
  * parts (visible directly in the checkbox window). Fold left across
  * every argument instead; the 2-arg case is unchanged. */
+/* The logical functions look at the number: a text counts as 0 here, while
+ * `if' takes any text for true. */
+static BOOL IsNonZero(STRPTR s) { return ParseNum(s) != 0; }
+
 STRPTR PrimAnd(struct EvalCtx *ctx, struct SExpr *call)
 {
 	UWORD i;
 	if (call->nchild < 2)
 		return (STRPTR)"0";
 	for (i = 1; i < call->nchild; i++)
-		if (!IsTruthy(Eval(ctx, call->u.children[i])))
+		if (!IsNonZero(Eval(ctx, call->u.children[i])))
 			return (STRPTR)"0";
 	return (STRPTR)"1";
 }
@@ -146,7 +151,7 @@ STRPTR PrimOr(struct EvalCtx *ctx, struct SExpr *call)
 {
 	UWORD i;
 	for (i = 1; i < call->nchild; i++)
-		if (IsTruthy(Eval(ctx, call->u.children[i])))
+		if (IsNonZero(Eval(ctx, call->u.children[i])))
 			return (STRPTR)"1";
 	return (STRPTR)"0";
 }
@@ -156,13 +161,13 @@ STRPTR PrimXor(struct EvalCtx *ctx, struct SExpr *call)
 	UWORD i;
 	BOOL acc = FALSE;
 	for (i = 1; i < call->nchild; i++)
-		acc = (acc != IsTruthy(Eval(ctx, call->u.children[i])));
+		acc = (acc != IsNonZero(Eval(ctx, call->u.children[i])));
 	return (STRPTR)(acc ? "1" : "0");
 }
 
 /* (NOT <expression>) -- single arg per the guide. */
 STRPTR PrimNot(struct EvalCtx *ctx, struct SExpr *call)
-{ return (STRPTR)(!IsTruthy(EvalArg(ctx, call, 1)) ? "1" : "0"); }
+{ return (STRPTR)(!IsNonZero(EvalArg(ctx, call, 1)) ? "1" : "0"); }
 
 STRPTR PrimBitand(struct EvalCtx *ctx, struct SExpr *call)
 {

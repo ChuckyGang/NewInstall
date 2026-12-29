@@ -254,6 +254,13 @@ static char *StartPath(struct EvalCtx *ctx, STRPTR def)
 	return path;
 }
 
+/* Novices are never asked anything: every question answers itself with the
+ * script's own default. */
+static BOOL IsNovice(struct EvalCtx *ctx)
+{
+	return EnvGet(ctx->env, (STRPTR)"@user-level")[0] == '0';
+}
+
 STRPTR PrimAskfile(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -261,6 +268,9 @@ STRPTR PrimAskfile(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR result = def ? def : (STRPTR)"";
 	struct Library *AslBase;
 	APTR req;
+
+	if (IsNovice(ctx))
+		return result;
 
 	if (UI_IsOpen()) {
 		char *path = StartPath(ctx, def);
@@ -485,6 +495,9 @@ STRPTR PrimAskdir(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR def = FindKeywordArg(ctx, call, (STRPTR)"default");
 	char *path;
 
+	if (IsNovice(ctx))
+		return def ? def : (STRPTR)"";
+
 	if (!UI_IsOpen() || !(path = StartPath(ctx, def)))
 		return PrimAskdirASL(ctx, call);
 
@@ -510,7 +523,7 @@ static STRPTR PrimAskboolEasy(struct EvalCtx *ctx, struct SExpr *call)
 	char wrapped[1024];
 
 	if (!IntuitionBase)
-		return (STRPTR)"FALSE";
+		return (STRPTR)"0";
 
 	/* Real Installer.guide: "`choices' - change the positive and
 	 * negative text. The defaults are `Yes' and `No'." First element is
@@ -575,9 +588,9 @@ static STRPTR PrimAskboolEasy(struct EvalCtx *ctx, struct SExpr *call)
 	if (gadget == 0) {
 		ctx->done = TRUE;
 		ctx->success = FALSE;
-		return (STRPTR)"FALSE";
+		return (STRPTR)"0";
 	}
-	return gadget == 1 ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
+	return gadget == 1 ? (STRPTR)"1" : (STRPTR)"0";
 }
 
 /* The page in the installation window, or the old popup when there is no
@@ -590,6 +603,11 @@ STRPTR PrimAskbool(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR posLabel = (STRPTR)"Yes", negLabel = (STRPTR)"No";
 	BOOL yes = TRUE;
 	LONG r;
+
+	if (IsNovice(ctx)) {
+		STRPTR def = FindKeywordArg(ctx, call, (STRPTR)"default");
+		return (STRPTR)(def && ParseNum(def) ? "1" : "0");
+	}
 
 	/* Real Installer.guide: "`choices' - change the positive and
 	 * negative text. The defaults are `Yes' and `No'." First element is
@@ -604,9 +622,9 @@ STRPTR PrimAskbool(struct EvalCtx *ctx, struct SExpr *call)
 		return PrimAskboolEasy(ctx, call);
 	if (r == UI_ABORT) {
 		AbortByUser(ctx);
-		return (STRPTR)"FALSE";
+		return (STRPTR)"0";
 	}
-	return yes ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
+	return yes ? (STRPTR)"1" : (STRPTR)"0";
 }
 
 /* Clicking the console window's close gadget (see main.c's
@@ -624,6 +642,9 @@ STRPTR PrimAskstring(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 	STRPTR def = FindKeywordArg(ctx, call, (STRPTR)"default");
 	char buf[256];
+
+	if (IsNovice(ctx))
+		return def ? def : (STRPTR)"";
 
 	if (UI_IsOpen()) {
 		char *text = ArenaAlloc(ctx->arena, sizeof(buf));
@@ -672,6 +693,9 @@ STRPTR PrimAsknumber(struct EvalCtx *ctx, struct SExpr *call)
 		 * extends the allowed range downward to include it. */
 		lo = def;
 	}
+
+	if (IsNovice(ctx))
+		return FormatNumber(ctx->arena, def < lo ? lo : def > hi ? hi : def);
 
 	if (UI_IsOpen()) {
 		STRPTR help = FindKeywordArg(ctx, call, (STRPTR)"help");
@@ -869,6 +893,9 @@ STRPTR PrimAskchoice(struct EvalCtx *ctx, struct SExpr *call)
 	LONG picked = -1;                  /* the default, else the first shown */
 	LONG r;
 
+	if (IsNovice(ctx))
+		return FormatNumber(ctx->arena, def);
+
 	if (choicesList)
 		while (count < ASKCHOICE_MAX && count + 1 < choicesList->nchild) {
 			labels[count] = Eval(ctx, choicesList->u.children[count + 1]);
@@ -955,6 +982,9 @@ STRPTR PrimAskoptions(struct EvalCtx *ctx, struct SExpr *call)
 	ULONG visible = 0;
 	LONG r, picked;
 
+	if (IsNovice(ctx))
+		return FormatNumber(ctx->arena, (LONG)def);
+
 	if (choicesList)
 		while (count < ASKOPTIONS_MAX && count + 1 < choicesList->nchild) {
 			labels[count] = Eval(ctx, choicesList->u.children[count + 1]);
@@ -989,7 +1019,7 @@ STRPTR PrimAskdisk(struct EvalCtx *ctx, struct SExpr *call)
 	(void)ctx;
 
 	if (!volName)
-		return (STRPTR)"FALSE";
+		return (STRPTR)"0";
 
 	for (p = volName; *p && i < sizeof(volColon) - 2; i++)
 		volColon[i] = *p++;
@@ -1005,7 +1035,7 @@ STRPTR PrimAskdisk(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	if (lock) {
 		UnLock(lock);
-		return (STRPTR)"TRUE";
+		return (STRPTR)"1";
 	}
 
 	if (UI_IsOpen()) {
@@ -1026,9 +1056,9 @@ STRPTR PrimAskdisk(struct EvalCtx *ctx, struct SExpr *call)
 		me->pr_WindowPtr = saved;
 		if (lock) {
 			UnLock(lock);
-			return (STRPTR)"TRUE";
+			return (STRPTR)"1";
 		}
-		return (STRPTR)"FALSE";
+		return (STRPTR)"0";
 	}
 
 	{
@@ -1050,7 +1080,7 @@ STRPTR PrimAskdisk(struct EvalCtx *ctx, struct SExpr *call)
 	lock = Lock((STRPTR)volColon, ACCESS_READ);
 	if (lock) {
 		UnLock(lock);
-		return (STRPTR)"TRUE";
+		return (STRPTR)"1";
 	}
-	return (STRPTR)"FALSE";
+	return (STRPTR)"0";
 }

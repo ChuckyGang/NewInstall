@@ -167,6 +167,8 @@ BOOL LexNext(struct Lexer *lx, struct Token *out)
 	if (*lx->src == '$' || *lx->src == '#') {
 		UBYTE type = (*lx->src == '$') ? TOK_VAR : TOK_VARREF;
 		ULONG i = 0;
+		if (*lx->src == '#')            /* part of the name: #x and x are two variables */
+			out->text[i++] = '#';
 		lx->src++;
 		/* Must use the same permissive character set as a bareword
 		 * symbol (IsSymbolChar), not the restrictive IsIdentChar (which
