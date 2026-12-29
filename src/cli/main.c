@@ -576,6 +576,16 @@ static ULONG g_workerDoneSig;
  * (NILogPrintf() to it silently goes nowhere), so this opens one explicitly --
  * otherwise a real double-click "worked" internally but still looked
  * exactly like doing nothing, which is what was actually reported. */
+static STRPTR Unquoted(STRPTR s, char *buf, ULONG size)
+{
+	ULONG i = 0;
+	if (!s) return NULL;
+	if (*s == '"') s++;
+	while (*s && *s != '"' && i < size - 1) buf[i++] = *s++;
+	buf[i] = '\0';
+	return (STRPTR)buf;
+}
+
 /* PRETEND=FALSE, LOG=FALSE: the choice is not offered */
 static BOOL ToolTypeFalse(struct Library *IconBase, struct DiskObject *o, STRPTR name)
 {
@@ -691,8 +701,9 @@ static void RunFromWorkbench(struct WBStartup *wb)
 				{
 					static char appNameBuf[128], languageBuf[64], userLevelBuf[16];
 					STRPTR p; ULONG i;
-					if (appName) { for (p = appName, i = 0; *p && i < sizeof(appNameBuf) - 1; i++) appNameBuf[i] = *p++; appNameBuf[i] = '\0'; appName = (STRPTR)appNameBuf; }
-					if (language) { for (p = language, i = 0; *p && i < sizeof(languageBuf) - 1; i++) languageBuf[i] = *p++; languageBuf[i] = '\0'; language = (STRPTR)languageBuf; }
+					/* some icons have APPNAME="Name" */
+					appName = Unquoted(appName, appNameBuf, sizeof(appNameBuf));
+					language = Unquoted(language, languageBuf, sizeof(languageBuf));
 					if (userLevel) { for (p = userLevel, i = 0; *p && i < sizeof(userLevelBuf) - 1; i++) userLevelBuf[i] = *p++; userLevelBuf[i] = '\0'; userLevel = (STRPTR)userLevelBuf; }
 				}
 				FreeDiskObject(diskObj);
@@ -725,8 +736,44 @@ static void RunWork(STRPTR args)
 	}
 }
 
+/* The drawers in which commands are looked for.  A command that a script runs
+ * inherits them from us, and rx for example is in SYS:Rexxc: without this only
+ * C: would be searched.  A program started from Workbench has no such list, so
+ * it gets a copy of Workbench's own. */
+struct PathNode { BPTR next; BPTR lock; };
+
+static BPTR CopyWorkbenchPath(void)
+{
+	BPTR first = 0, *end = &first, node;
+	struct Process *wb;
+	struct CommandLineInterface *cli;
+
+	Forbid();
+	wb = (struct Process *)FindTask((STRPTR)"Workbench");
+	cli = wb && wb->pr_Task.tc_Node.ln_Type == NT_PROCESS ? BADDR(wb->pr_CLI) : NULL;
+	node = cli ? cli->cli_CommandDir : 0;
+	Permit();
+	while (node) {
+		struct PathNode *from = BADDR(node), *to = AllocVec(sizeof(struct PathNode), MEMF_PUBLIC | MEMF_CLEAR);
+		if (!to) break;
+		to->lock = DupLock(from->lock);
+		if (to->lock) {
+			*end = MKBADDR(to);
+			end = &to->next;
+		} else
+			FreeVec(to);
+		node = from->next;
+	}
+	return first;
+}
+
+static ULONG g_commandStack;    /* longwords */
+
 static void WorkerEntry(void)
 {
+	struct CommandLineInterface *cli = BADDR(((struct Process *)FindTask(NULL))->pr_CLI);
+	if (cli && (ULONG)cli->cli_DefaultStack < g_commandStack)
+		cli->cli_DefaultStack = (LONG)g_commandStack;
 	RunWork(g_workerArgs);
 	Signal(g_parentTask, g_workerDoneSig);
 }
@@ -774,8 +821,14 @@ int main(void)
 	sigBit = AllocSignal(-1);
 	g_workerDoneSig = (sigBit >= 0) ? (1UL << sigBit) : SIGBREAKF_CTRL_C;
 	g_workerArgs = args;
+	{
+		struct CommandLineInterface *cli = BADDR(((struct Process *)g_parentTask)->pr_CLI);
+		g_commandStack = cli ? (ULONG)cli->cli_DefaultStack : 0;
+		if (g_commandStack < 2048) g_commandStack = 2048;
+	}
 
 	{
+		ULONG wbPath = WBStartupMsg ? (ULONG)CopyWorkbenchPath() : 0;
 		struct TagItem tags[] = {
 			{ NP_Entry,       (ULONG)WorkerEntry },
 			{ NP_StackSize,   NI_WORKER_STACKSIZE },
@@ -784,6 +837,8 @@ int main(void)
 			{ NP_Output,      (ULONG)Output() },
 			{ NP_CloseInput,  FALSE },
 			{ NP_CloseOutput, FALSE },
+			{ NP_Cli,         TRUE },
+			{ WBStartupMsg ? NP_Path : TAG_IGNORE, wbPath },
 			{ TAG_DONE, 0 }
 		};
 		worker = CreateNewProcTagList(tags);

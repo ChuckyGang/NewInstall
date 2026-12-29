@@ -367,7 +367,9 @@ static STRPTR CallProcedure(struct EvalCtx *ctx, struct SExpr *def, struct SExpr
 	UWORD i;
 	STRPTR result = (STRPTR)"";
 
-	while (bodyStart < def->nchild && def->u.children[bodyStart]->type == SX_VARREF)
+	/* the parameters are written with or without '#' */
+	while (bodyStart < def->nchild && (def->u.children[bodyStart]->type == SX_VARREF ||
+	       def->u.children[bodyStart]->type == SX_SYMBOL))
 		bodyStart++;
 
 	for (i = 2; i < bodyStart; i++) {
@@ -534,6 +536,136 @@ static BOOL ChangesSystem(struct SExpr *call, STRPTR name, BOOL *own)
 	return FALSE;
 }
 
+/* ---- parameters in unusual places -------------------------------------- */
+
+static BOOL InWords(STRPTR *words, STRPTR name)
+{
+	for (; *words; words++)
+		if (StrEqCI(*words, name)) return TRUE;
+	return FALSE;
+}
+
+/* (infos), (dest ...) and so on: only of use inside a statement */
+static BOOL IsParameter(struct SExpr *e)
+{
+	static STRPTR words[] = {
+		(STRPTR)"all", (STRPTR)"append", (STRPTR)"assigns", (STRPTR)"choices", (STRPTR)"command",
+		(STRPTR)"confirm", (STRPTR)"default", (STRPTR)"delopts", (STRPTR)"dest", (STRPTR)"disk",
+		(STRPTR)"files", (STRPTR)"fonts", (STRPTR)"help", (STRPTR)"include", (STRPTR)"infos",
+		(STRPTR)"newname", (STRPTR)"newpath", (STRPTR)"nogauge", (STRPTR)"noposition", (STRPTR)"noreq",
+		(STRPTR)"optional", (STRPTR)"override", (STRPTR)"pattern", (STRPTR)"prompt", (STRPTR)"quiet",
+		(STRPTR)"range", (STRPTR)"resident", (STRPTR)"safe", (STRPTR)"setdefaulttool",
+		(STRPTR)"setposition", (STRPTR)"setstack", (STRPTR)"settooltype", (STRPTR)"source", NULL };
+	return e->type == SX_LIST && e->nchild > 0 && e->u.children[0]->type == SX_SYMBOL &&
+		InWords(words, e->u.children[0]->u.text);
+}
+
+static BOOL IsIf(struct SExpr *e)
+{
+	return e->type == SX_LIST && e->nchild > 2 && e->u.children[0]->type == SX_SYMBOL &&
+		StrEqCI(e->u.children[0]->u.text, (STRPTR)"if");
+}
+
+static BOOL IsBlock(struct SExpr *e)
+{
+	return e->type == SX_LIST && e->nchild > 0 && e->u.children[0]->type == SX_LIST;
+}
+
+/* A parameter, or an (if ...) or a block that gives some. */
+static BOOL GivesParameters(struct SExpr *e)
+{
+	UWORD i;
+	if (IsParameter(e)) return TRUE;
+	if (IsIf(e) || IsBlock(e))
+		for (i = IsIf(e) ? 2 : 0; i < e->nchild; i++)
+			if (GivesParameters(e->u.children[i])) return TRUE;
+	return FALSE;
+}
+
+/* Is e something that has to be sorted out first? */
+static BOOL IsNested(struct SExpr *e)
+{
+	UWORD i;
+	if (!IsParameter(e)) return GivesParameters(e);
+	for (i = 1; i < e->nchild; i++)
+		if (GivesParameters(e->u.children[i])) return TRUE;
+	return FALSE;
+}
+
+struct ParamList { struct ParamList *next; struct SExpr *e; };
+
+static VOID AddParam(struct EvalCtx *ctx, struct ParamList ***end, struct SExpr *e, UWORD *n)
+{
+	struct ParamList *p = ArenaAlloc(ctx->arena, sizeof(struct ParamList));
+	if (!p) return;
+	p->next = NULL;
+	p->e = e;
+	**end = p;
+	*end = &p->next;
+	(*n)++;
+}
+
+static struct SExpr *NewList(struct EvalCtx *ctx, struct ParamList *l, UWORD n)
+{
+	struct SExpr *e = ArenaAlloc(ctx->arena, sizeof(struct SExpr));
+	struct SExpr **c = ArenaAlloc(ctx->arena, sizeof(struct SExpr *) * (n + 1));
+	if (!e || !c) return NULL;
+	e->type = SX_LIST;
+	e->nchild = n;
+	e->u.children = c;
+	for (; l; l = l->next) *c++ = l->e;
+	return e;
+}
+
+static VOID Flatten(struct EvalCtx *ctx, struct SExpr *e, struct ParamList ***end, UWORD *n)
+{
+	UWORD i;
+	if (!IsNested(e)) {
+		AddParam(ctx, end, e, n);
+	} else if (IsIf(e)) {
+		i = IsTruthy(Eval(ctx, e->u.children[1])) ? 2 : 3;
+		if (i < e->nchild) Flatten(ctx, e->u.children[i], end, n);
+	} else if (IsBlock(e)) {
+		for (i = 0; i < e->nchild; i++) Flatten(ctx, e->u.children[i], end, n);
+	} else {
+		/* (source "x" (dest "y")): two parameters */
+		struct ParamList *own = NULL, **ownEnd = &own;
+		struct SExpr *rest;
+		UWORD nown = 0;
+		for (i = 0; i < e->nchild; i++) {
+			if (i && GivesParameters(e->u.children[i])) Flatten(ctx, e->u.children[i], end, n);
+			else AddParam(ctx, &ownEnd, e->u.children[i], &nown);
+		}
+		rest = NewList(ctx, own, nown);
+		if (rest) AddParam(ctx, end, rest, n);
+	}
+}
+
+/* The original finds the parameters of a statement wherever they are written:
+ * (copyfiles ... (if x (infos))), in a block, or inside another parameter
+ * (measured).  Returns the statement with all of them side by side. */
+static struct SExpr *SortParameters(struct EvalCtx *ctx, struct SExpr *call)
+{
+	static STRPTR statements[] = {
+		(STRPTR)"copyfiles", (STRPTR)"copylib", (STRPTR)"makedir", (STRPTR)"delete", (STRPTR)"rename",
+		(STRPTR)"textfile", (STRPTR)"tooltype", (STRPTR)"startup", (STRPTR)"makeassign", (STRPTR)"protect",
+		(STRPTR)"run", (STRPTR)"execute", (STRPTR)"rexx",
+		(STRPTR)"askbool", (STRPTR)"askchoice", (STRPTR)"askoptions", (STRPTR)"asknumber",
+		(STRPTR)"askstring", (STRPTR)"askdir", (STRPTR)"askfile", (STRPTR)"askdisk", NULL };
+	struct ParamList *l = NULL, **end = &l;
+	struct SExpr *sorted;
+	UWORD i, n = 0;
+
+	for (i = 1; i < call->nchild && !IsNested(call->u.children[i]); i++) ;
+	if (i >= call->nchild || !InWords(statements, call->u.children[0]->u.text))
+		return call;
+	AddParam(ctx, &end, call->u.children[0], &n);
+	for (i = 1; i < call->nchild; i++)
+		Flatten(ctx, call->u.children[i], &end, &n);
+	sorted = NewList(ctx, l, n);
+	return sorted ? sorted : call;
+}
+
 static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR name;
@@ -563,6 +695,9 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 
 	name = call->u.children[0]->u.text;
+	call = SortParameters(ctx, call);
+	if (ctx->done)
+		return (STRPTR)"";
 
 	for (i = 0; PrimTable[i].name; i++) {
 		if (StrEqCI(PrimTable[i].name, name)) {
@@ -612,7 +747,8 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 	if (EnvHas(ctx->env, name))
 		return EvalStringSubst(ctx, call);
 
-	NILogPrintf("Unknown primitive: %s\n", (ULONG)name);
+	if (!IsParameter(call))
+		NILogPrintf("Unknown primitive: %s\n", (ULONG)name);
 	return (STRPTR)"";
 }
 

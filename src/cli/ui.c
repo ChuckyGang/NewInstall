@@ -1718,8 +1718,8 @@ LONG UI_PickPackage(STRPTR prompt, STRPTR *names, UWORD n, LONG *picked)
 
 /* --- copying -------------------------------------------------------------- */
 
-LONG UI_ConfirmCopy(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, UWORD n,
-	char *dest, UWORD destSize)
+static LONG ConfirmCopyPage(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, UWORD n,
+	char *dest, UWORD destSize, UWORD *shownOut)
 {
 	static char buf[NI_MAX_PATH];
 	WORD ix[MAX_ITEMS], iy[MAX_ITEMS];
@@ -1739,6 +1739,7 @@ LONG UI_ConfirmCopy(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, 
 		shown = (UWORD)(3 * ((h - 2) / ItemPitch(TRUE)));
 		if (shown > n) shown = n;
 		if (shown > MAX_ITEMS) shown = MAX_ITEMS;
+		*shownOut = shown;
 		AddItems(names, shown, TRUE, y, h, 0, font, ix, iy);
 		for (i = 0; i < shown; i++) DrawCheck(ix[i], iy[i], selected[i]);
 		Centred((STRPTR)"Destination Drawer to Copy to:", 0, W, label, RowY(3), TRUE);
@@ -1770,6 +1771,19 @@ LONG UI_ConfirmCopy(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, 
 		}
 		if (st == ST_ABORT) return UI_ABORT;
 	}
+}
+
+/* As many pages as the names need. */
+LONG UI_ConfirmCopy(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, UWORD n,
+	char *dest, UWORD destSize)
+{
+	UWORD at = 0, shown = 0;
+	LONG r;
+	do {
+		r = ConfirmCopyPage(prompt, help, names + at, selected + at, (UWORD)(n - at), dest, destSize, &shown);
+		at += shown;
+	} while (r == UI_OK && shown && at < n);
+	return r;
 }
 
 static struct {

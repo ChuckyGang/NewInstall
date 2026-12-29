@@ -332,6 +332,51 @@ def main():
         if any("rolled back" in l for l in out) and get("a") != "old a": errs.append("the old file is not back")
         results.append(("errors, and putting back what was there", errs, [], out))
 
+    # parameters in unusual places, copylib without a version, and what a
+    # command that the script runs changes or leaves behind
+    if True:
+        d = os.path.join(SYS, "par"); os.makedirs(os.path.join(d, "dir", "sub"), exist_ok=True)
+        put = lambda p, t: open(p, "w").write(t)
+        put(os.path.join(d, "a"), "a"); put(os.path.join(d, "a.info"), "icon")
+        put(os.path.join(d, "lib"), "x$VER: lib 1.2 (1.1.2026)"); put(os.path.join(d, "dir", "one"), "1")
+        put(os.path.join(d, "dir", "sub", "two"), "2")
+        ss = os.path.join(SYS, "S", "Startup-Sequence")
+        had = open(ss, encoding="latin-1").read() if os.path.exists(ss) else None
+        put(ss, "old start\n")
+        lib = os.path.join(SYS, "Old.lib"); put(lib, "old lib")
+        put(os.path.join(d, "Install"),
+            '(set log "")\n(procedure P one two (set log (cat log one "," two ";")))\n(P "x" "y")(P "z")\n'
+            '(makedir "SYS:ParOut")\n'
+            '(copyfiles (source "a") (dest "SYS:ParOut/i1") (if 1 (infos)))\n'
+            '(copyfiles (source "a") (dest "SYS:ParOut/i0") (if 0 (infos)))\n'
+            '(copyfiles (source "a" (dest "SYS:ParOut/nest") (optional "nofail")))\n'
+            '(copyfiles (source "a") (if 0 (dest "SYS:ParOut/no") (dest "SYS:ParOut/els")) ((infos) (newname "neu")))\n'
+            '(copyfiles (source "a") (dest "SYS:ParOut") (newname "SYS:ParOut/abs"))\n'
+            '(copylib (source "a") (dest "SYS:ParOut"))\n(copylib (source "lib") (dest "SYS:ParOut"))\n'
+            '(run "C:Copy sys:par/dir SYS:ParOut/cmd ALL >NIL:")\n'
+            '(run "C:Copy sys:par/a S:Startup-Sequence >NIL:")\n'
+            '(run "C:Copy sys:par/a SYS:Old.lib >NIL:")\n(run "C:Copy sys:par/a SYS:New.lib >NIL:")\n'
+            '(textfile (dest "SYS:ParOut/log") (append log))\n(exit (quiet))\n')
+        errs = []
+        rc, out = run(["sys:par/Install"])
+        # both spellings are one drawer on the Amiga, not here
+        w = next((os.path.join(SYS, n) for n in os.listdir(SYS) if n == "ParOut"), d)
+        get = lambda n: open(os.path.join(w, n)).read() if os.path.exists(os.path.join(w, n)) else None
+        if get("log") != "x,y;z,y;": errs.append("procedure parameters: " + repr(get("log")))
+        for n, there in (("i1/a.info", 1), ("i0/a", 1), ("i0/a.info", 0), ("nest/a", 1), ("no", 0),
+                         ("els/neu", 1), ("els/neu.info", 1), ("abs", 1), ("a", w == d), ("lib", 1)):
+            if os.path.exists(os.path.join(w, n)) != bool(there): errs.append(n + (" missing" if there else " is there"))
+        ran = open(lib).read() == "a"
+        if not ran: errs.append("the commands did not run")
+        rc, out = run(["UNINSTALL", "par"])
+        if not any("Errors: 0" in l for l in out): errs.append("UNINSTALL: " + " | ".join(out[-4:]))
+        if open(ss).read() != "old start\n": errs.append("the old Startup-Sequence is not back")
+        if open(lib).read() != "old lib": errs.append("the file that a command overwrote is not back")
+        if os.path.exists(os.path.join(SYS, "New.lib")): errs.append("New.lib left behind")
+        if os.path.exists(os.path.join(w, "cmd")): errs.append("what a command unpacked was left behind")
+        if had is not None: open(ss, "w", encoding="latin-1").write(had)
+        results.append(("parameters, and what commands do", errs, [], out))
+
     # arguments: `?' and wrong ones show the usage and do nothing
     if True:
         errs = []

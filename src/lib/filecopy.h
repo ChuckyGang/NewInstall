@@ -11,6 +11,8 @@ VOID FC_CopyAttributes(STRPTR src, STRPTR dst, BOOL keepArchive);
 BOOL FC_CopyFile(STRPTR src, STRPTR dst);
 
 /* Moves a file, also to another volume.  dst must not exist. */
+/* Size and checksum as recorded for an installed file. */
+BOOL FC_Checksum(STRPTR path, ULONG *size, ULONG *sum);
 BOOL FC_MoveFile(STRPTR src, STRPTR dst);
 
 #endif /* FILECOPY_H */

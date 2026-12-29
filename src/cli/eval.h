@@ -68,23 +68,6 @@ struct EvalCtx {
 	STRPTR exitMessage; /* NULL if exit was never called with any string args */
 	BOOL exitQuiet;
 
-	/* Incremented/decremented around PrimForeach's body evaluation (see
-	 * prim_control.c) -- >0 means the statement currently executing is
-	 * inside a `foreach` loop body, however many levels deep. Used by
-	 * ConfirmCopyOp (prim_fs.c) to suppress a `(confirm)`-gated
-	 * copyfiles/copylib popup per iteration: confirmed live against real
-	 * Installer 4.33 that a script's own `(confirm "expert")` on a
-	 * per-file copy called from inside a `foreach` (e.g. MUI's
-	 * `P_COPYDIR`, one `P_COPYFILE`/`copylib` call per matched file)
-	 * does NOT prompt per file even in Expert mode, while the exact same
-	 * confirm expression on a directly-called, non-looped copy (e.g. the
-	 * main engine/docs) DOES prompt -- real Installer's own script-
-	 * counting/nesting behavior, not a user-level distinction (the
-	 * script never touches `@user-level` itself). Empirically matched
-	 * rather than fully understood from the guide text alone, which
-	 * doesn't document this nuance explicitly. */
-	ULONG foreachDepth;
-
 	/* The startup screens (user level, installation options).  A script
 	 * with a (welcome) statement gets them when that is reached, any other
 	 * before its first statement -- see StartupScreens(), runscript.c. */

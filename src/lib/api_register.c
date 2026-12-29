@@ -22,6 +22,16 @@ VOID NI_FreeSession(struct NISession *sess)
 		}
 		FreeMem(sess->known, sizeof(struct NIKnownFile *) * NI_KNOWN_BUCKETS);
 	}
+	while (sess->made) {
+		struct NIKnownFile *k = sess->made;
+		sess->made = k->next;
+		FreeMem(k, k->allocSize);
+	}
+	while (sess->watched) {
+		struct NIWatched *w = sess->watched;
+		sess->watched = w->next;
+		FreeMem(w, sizeof(struct NIWatched));
+	}
 	FreeMem(sess, sizeof(struct NISession));
 }
 
@@ -62,6 +72,7 @@ BOOL NI_CommitInstall(APTR session)
 	if (!sess)
 		return FALSE;
 
+	NI_RecordStrays(sess);
 	ok = MI_FinishAndCommit(sess->fh, sess->pkgName);
 	if (ok)
 		II_Rebuild();
@@ -77,6 +88,7 @@ VOID NI_AbortInstall(APTR session)
 	if (!sess)
 		return;
 
+	NI_RecordStrays(sess);
 	MI_FinishAndAbort(sess->fh, sess->pkgName);
 	NI_FreeSession(sess);
 }

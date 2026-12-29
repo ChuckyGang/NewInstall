@@ -206,28 +206,33 @@ LONG GetFileVersionFromDisk(STRPTR path)
 	BPTR fh;
 	UBYTE *buf;
 	LONG n, hunkVer, packed = 0;
-	ULONG i;
+	ULONG i, size;
 
 	fh = Open(path, MODE_OLDFILE);
 	if (!fh)
 		return 0;
 
-	buf = AllocMem(GETVERSION_BUF_SIZE, MEMF_ANY);
+	/* all of the file: the version may be anywhere in it */
+	Seek(fh, 0, OFFSET_END);
+	n = Seek(fh, 0, OFFSET_BEGINNING);
+	size = n > 0 ? (ULONG)n + 1 : GETVERSION_BUF_SIZE;
+	buf = AllocMem(size, MEMF_ANY);
+	if (!buf) buf = AllocMem(size = GETVERSION_BUF_SIZE, MEMF_ANY);
 	if (!buf) {
 		Close(fh);
 		return 0;
 	}
-	n = Read(fh, buf, GETVERSION_BUF_SIZE - 1);
+	n = Read(fh, buf, size - 1);
 	Close(fh);
 	if (n <= 0) {
-		FreeMem(buf, GETVERSION_BUF_SIZE);
+		FreeMem(buf, size);
 		return 0;
 	}
 	buf[n] = '\0';
 
 	hunkVer = HunkScanVersion(buf, n);
 	if (hunkVer) {
-		FreeMem(buf, GETVERSION_BUF_SIZE);
+		FreeMem(buf, size);
 		return hunkVer;
 	}
 
@@ -251,6 +256,6 @@ LONG GetFileVersionFromDisk(STRPTR path)
 		}
 	}
 
-	FreeMem(buf, GETVERSION_BUF_SIZE);
+	FreeMem(buf, size);
 	return packed;
 }

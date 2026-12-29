@@ -461,13 +461,11 @@ STRPTR PrimForeach(struct EvalCtx *ctx, struct SExpr *call)
 	if (err)
 		RaiseError(ctx, NI_ERR_DOS, err, (STRPTR)"Can't read the drawer", drawer);
 
-	ctx->foreachDepth++;
 	for (e = list; e && !ctx->done; e = e->next) {
 		EnvSet(ctx->env, (STRPTR)"@each-name", (STRPTR)e->name);
 		EnvSet(ctx->env, (STRPTR)"@each-type", FormatNumber(ctx->arena, e->type));
 		EvalSequence(ctx, call, 3);
 	}
-	ctx->foreachDepth--;
 	return (STRPTR)"";
 }
 

@@ -66,3 +66,22 @@ BOOL FC_MoveFile(STRPTR src, STRPTR dst)
 	DeleteFile(src);
 	return TRUE;
 }
+
+BOOL FC_Checksum(STRPTR path, ULONG *size, ULONG *sum)
+{
+	UBYTE *buf = AllocMem(FC_BUF_SIZE, MEMF_ANY);
+	BPTR fh = buf ? Open(path, MODE_OLDFILE) : 0;
+	LONG n = -1, i;
+
+	*size = *sum = 0;
+	if (fh) {
+		while ((n = Read(fh, buf, FC_BUF_SIZE)) > 0) {
+			*size += (ULONG)n;
+			for (i = 0; i < n; i++)
+				*sum = ((*sum << 1) | (*sum >> 31)) ^ buf[i];
+		}
+		Close(fh);
+	}
+	if (buf) FreeMem(buf, FC_BUF_SIZE);
+	return n == 0;
+}

@@ -17,7 +17,17 @@
 struct NIKnownFile {
 	struct NIKnownFile *next;
 	ULONG allocSize;
+	BOOL  own;           /* recorded by this session */
 	char  path[1];
+};
+
+/* A file that a command may change: the copy made of it, "" if there was no
+ * such file. */
+struct NIWatched {
+	struct NIWatched *next;
+	ULONG size, sum;
+	char  backup[64];
+	char  path[NI_MAX_PATH];
 };
 
 /* The opaque APTR NI_BeginInstall() hands back -- shared between
@@ -32,8 +42,15 @@ struct NISession {
 	struct NIKnownFile **known;
 	BOOL  knownRead;     /* the earlier ones are in there too */
 	ULONG backupNumber;
+	struct NIKnownFile *made;       /* drawers this installation has made */
+	BOOL  commandsRun;
+	struct NIWatched *watched;
+	BOOL  startupEdited;            /* S:User-Startup has our own lines */
 };
 
 VOID NI_FreeSession(struct NISession *sess);
+
+/* Records what is in the drawers made and is not on record yet. */
+VOID NI_RecordStrays(struct NISession *sess);
 
 #endif /* NISESSION_H */

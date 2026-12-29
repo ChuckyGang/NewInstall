@@ -84,6 +84,15 @@ Undoing what was there before:
   overwritten. The old file is kept as `FROM` and is put back after the new one
   has been deleted.
 
+Commands that a script runs (`run`, `execute`, `rexx`) are noted with `NOTE=`.
+What they do is found afterwards, as far as possible:
+
+- everything in a drawer that the installation has made is recorded;
+- `S:Startup-Sequence`, `S:User-Startup` and each file named in the command are
+  compared with how they were. A changed one gets a `REPLACED` and a `FILE`
+  entry, so the old one comes back unless somebody has changed it since; a new
+  one gets a `FILE` entry.
+
 When a package is installed again, entries that only the old record has are
 kept, in front of the new ones.
 

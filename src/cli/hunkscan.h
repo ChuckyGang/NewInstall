@@ -38,7 +38,7 @@
 LONG HunkScanVersion(UBYTE *buf, LONG size);
 
 /* Full pipeline for "what version is this file on disk": opens path,
- * reads up to 64KB, tries HunkScanVersion() first, then falls back to
+ * reads the file, tries HunkScanVersion() first, then falls back to
  * scanning for a "$VER: name version.revision" text cookie. Returns 0
  * if the file can't be opened or no version could be determined either
  * way. Shared by prim_query.c's `getversion` and prim_fs.c's `copylib`

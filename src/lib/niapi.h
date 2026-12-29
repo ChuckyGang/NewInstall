@@ -103,6 +103,11 @@ VOID NI_AbortInstall(APTR session);
 /* (session, path) -> success. */
 BOOL NI_RecordDir(APTR session, STRPTR path);
 
+/* (session, path) -- this installation has made that drawer (also call
+ * NI_RecordDir()).  What commands that the script runs, such as an unpacker,
+ * leave in it is found and recorded at the end. */
+VOID NI_DrawerMade(APTR session, STRPTR path);
+
 /* (session, path, flags(NIF_*), size, checksum) -> success. */
 BOOL NI_RecordFile(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG checksum);
 

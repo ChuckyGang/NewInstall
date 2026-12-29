@@ -227,9 +227,12 @@ static VOID RecordDir(struct EvalCtx *ctx, STRPTR path, BOOL created)
 	struct KnownDir *k;
 
 	if (IsBareAssignRoot(path)) return;
-	if (!created && FullName(path, full, sizeof(full))) {
+	if (!created && FullName(path, full, sizeof(full)))
 		created = UI_MadeDrawer((STRPTR)full);
-		if (!created) {
+	if (created) {
+		NI_DrawerMade(ctx->session, path);
+	} else {
+		if (FullName(path, full, sizeof(full))) {
 			if (!knownRead) ReadKnownDirs(ctx);
 			for (k = knownDirs; k && !StrEqCI((STRPTR)k->path, (STRPTR)full); k = k->next) ;
 			created = k != NULL;
@@ -644,8 +647,10 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
 		MaybeCreateDrawerIcon(ctx, destDir);
 	RecordDir(ctx, destDir, lock != 0);
 
-	for (p = destDir; *p && pos < NI_MAX_PATH - 1; p++)
-		out[pos++] = *p;
+	for (p = leaf; *p && *p != ':'; p++) ;
+	if (!*p)                        /* (newname "S:x") is a full path */
+		for (p = destDir; *p && pos < NI_MAX_PATH - 1; p++)
+			out[pos++] = *p;
 	if (pos > 0 && out[pos - 1] != ':' && out[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
 		out[pos++] = '/';
 	for (p = leaf; *p && pos < NI_MAX_PATH - 1; p++)
@@ -701,6 +706,9 @@ static BOOL CopyOne(struct EvalCtx *ctx, STRPTR src, STRPTR dst, ULONG opts, BOO
 static VOID JoinPath(char *out, STRPTR dir, STRPTR name, STRPTR ext)
 {
 	ULONG pos = 0;
+	STRPTR p;
+	for (p = name; *p && *p != ':'; p++) ;
+	if (*p) dir = (STRPTR)"";       /* a full path, like AddPart() */
 	while (*dir && pos < NI_MAX_PATH - 1) out[pos++] = *dir++;
 	if (pos > 0 && out[pos - 1] != ':' && out[pos - 1] != '/' && pos < NI_MAX_PATH - 1) out[pos++] = '/';
 	while (*name && pos < NI_MAX_PATH - 1) out[pos++] = *name++;
@@ -710,10 +718,11 @@ static VOID JoinPath(char *out, STRPTR dir, STRPTR name, STRPTR ext)
 
 /* The entries shown on the last copyfiles confirmation page, and whether they
  * were left checked there. */
-#define PICK_MAX 32
+#define PICK_MAX 128
 static char  pickName[PICK_MAX][108];
 static UBYTE pickOn[PICK_MAX];
 static UWORD pickCount;
+static BOOL  pickFiles;     /* the page had the files only, so no drawer is copied */
 
 static BOOL Deselected(STRPTR name)
 {
@@ -793,7 +802,7 @@ static VOID CopyMatching(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, STR
 			while (!ctx->done && ExNext(lock, fib)) {
 				BOOL isDir = fib->fib_DirEntryType > 0;
 				STRPTR name = (STRPTR)fib->fib_FileName;
-				if (top && Deselected(name)) continue;
+				if (top && (Deselected(name) || (pickFiles && isDir))) continue;
 				if (pattern && ((filesOnly && isDir) || !MatchPatternNoCase((STRPTR)pat, name))) continue;
 				if (!made) { MakeDest(ctx, destDir, wantInfos); made = TRUE; }
 				/* without a pattern the icons are copied anyway */
@@ -964,6 +973,7 @@ static BOOL ConfirmInWindow(struct EvalCtx *ctx, struct SExpr *call, STRPTR prom
 		} else if (FindFlag(call, (STRPTR)"all") || FindKeywordArg(ctx, call, (STRPTR)"pattern")) {
 			ScanSource(src, FindFlag(call, (STRPTR)"all") ? NULL : FindKeywordArg(ctx, call, (STRPTR)"pattern"),
 				FindFlag(call, (STRPTR)"files"), TRUE);
+			pickFiles = FindFlag(call, (STRPTR)"files");
 			for (i = 0; i < pickCount; i++) names[i] = (STRPTR)pickName[i];
 			r = UI_ConfirmCopy(prompt, help, names, pickOn, pickCount, path, NI_MAX_PATH);
 		} else {
@@ -1006,17 +1016,6 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 
 	copyAsked = FALSE;
 	if (!ConfirmWanted(ctx, call))
-		return TRUE;
-	/* Confirmed live against real Installer 4.33: a `(confirm)`-gated
-	 * copy called from inside a `foreach` loop body (e.g. MUI's
-	 * P_COPYDIR -> one P_COPYFILE/copylib call per matched file) does
-	 * NOT prompt per iteration even in Expert mode, while the identical
-	 * confirm expression on a directly-called, non-looped copy (the
-	 * main engine/docs) DOES prompt -- see EvalCtx's foreachDepth
-	 * comment (eval.h). Without this, a class-library directory with
-	 * 40+ files produced 40+ near-identical "Copying X..." popups in a
-	 * row, which real Installer simply never does. */
-	if (ctx->foreachDepth > 0)
 		return TRUE;
 	prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 	if (!prompt)
@@ -1097,6 +1096,7 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 	}
 	pickCount = 0;
+	pickFiles = FALSE;
 	if (!ConfirmCopyOp(ctx, call, FALSE, src, newname, &destDir))
 		return destDir;
 	if (Pretending(ctx, call))
@@ -1138,7 +1138,7 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 		UI_CopyEnd();
 	} else if (kind == 2) {
 		if (all) pattern = NULL;
-		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, pattern, files && !all, FALSE));
+		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, pattern, files && (pickFiles || !all), FALSE));
 		CopyMatching(ctx, src, destDir, pattern, files, fonts, opts, wantInfos, TRUE);
 		UI_CopyEnd();
 	} else {
@@ -1158,7 +1158,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR newname = FindKeywordArg(ctx, call, (STRPTR)"newname");
 	STRPTR dst;
 	ULONG opts;
-	LONG dstVer;
+	LONG dstVer, srcVer;
 
 	if (!src || !destDir) {
 		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"copylib without a source or dest", NULL);
@@ -1170,12 +1170,18 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 	}
 	/* the same version is there already: nothing to ask, nothing to do */
+	srcVer = GetFileVersionFromDisk(src);
 	dst = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 	if (dst) {
 		JoinPath((char *)dst, destDir, newname ? newname : FilePart(src), (STRPTR)"");
 		dstVer = GetFileVersionFromDisk(dst);
-		if (dstVer != 0 && dstVer == GetFileVersionFromDisk(src))
+		if (dstVer != 0 && dstVer == srcVer)
 			return (STRPTR)"";
+	}
+	/* measured: what has no version is not copied, and that is no error */
+	if (!srcVer && KindOf(src)) {
+		NILogOnly("[copylib] %s has no version, not copied\n", (ULONG)src);
+		return (STRPTR)"";
 	}
 	pickCount = 0;
 	if (!ConfirmCopyOp(ctx, call, TRUE, src, newname, &destDir))
@@ -1197,7 +1203,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	 * skip isn't a failure -- the existing file is untouched, so nothing
 	 * is recorded for it (this package didn't install it). */
 	dstVer = GetFileVersionFromDisk(dst);
-	if (!copyAsked && dstVer != 0 && dstVer >= GetFileVersionFromDisk(src))
+	if (!copyAsked && dstVer != 0 && dstVer >= srcVer)
 		return (STRPTR)"";
 
 	/* Always shared: a library is inherently a candidate for other

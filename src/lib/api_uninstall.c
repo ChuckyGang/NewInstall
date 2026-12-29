@@ -28,6 +28,8 @@ struct Item {
 	char text[4];
 };
 
+#define DIR_KEPT 0x80000000UL    /* in flags: was not empty yet */
+
 #define REVERT_TOOLTYPE_BUF_SIZE 128
 #define REVERT_TOOLTYPE_MAX_ENTRIES 16
 
@@ -466,6 +468,7 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 				 * or another package's files.  Leaving it is the
 				 * right outcome, not an error - report it as kept. */
 				kept++;
+				e->flags |= DIR_KEPT;
 			} else {
 				errors++;
 			}
@@ -527,6 +530,14 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 			break;
 		}
 	}
+
+	/* A drawer can be on record after what is in it: a command made it, and
+	 * the script copied into it before that was noticed. */
+	for (e = list; e; e = e->next)
+		if (e->type == NI_ENTRY_DIR && (e->flags & DIR_KEPT) && DeleteDrawer(e->path)) {
+			kept--;
+			removed++;
+		}
 
 	RestoreVolumeRequests(savedWindowPtr);
 
@@ -633,6 +644,7 @@ VOID NI_RollbackAbortedInstall(APTR session)
 	 * before RollbackPartialByName reopens the same physical file fresh
 	 * for reading, same as MI_OpenEntries does for a committed
 	 * .manifest. */
+	NI_RecordStrays(sess);
 	Close(sess->fh);
 
 	RollbackPartialByName(sess->pkgName);

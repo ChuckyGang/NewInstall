@@ -410,7 +410,6 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ctx.notedNoSubfolderDest = NULL;
 	ctx.exitMessage = NULL;
 	ctx.exitQuiet = FALSE;
-	ctx.foreachDepth = 0;
 	ctx.pretend = ctx.touched = FALSE;
 	UI_SetEnv(env);
 
