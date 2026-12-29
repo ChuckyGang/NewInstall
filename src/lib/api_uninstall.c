@@ -167,14 +167,14 @@ static ULONG ComputeChecksum(STRPTR path, BOOL *ok)
 	return sum;
 }
 
-/* Move packages/<pkg><suffix> to archive/<pkg>-<stamp><suffix>.  suffix is
+/* Move packages/<pkg><suffix> to archive/<pkg>-<stamp>.old.  suffix is
  * ".manifest" for a committed package, ".manifest.aborted" for the record
  * of an aborted install that UNINSTALL has just reverted. */
 static BOOL ArchiveManifestSuffix(STRPTR pkgName, STRPTR suffix)
 {
 	char src[NI_MAX_PATH];
 	char dst[NI_MAX_PATH];
-	char stamp[16];
+	char stamp[16], name[NI_MAX_NAME];
 	ULONG i;
 	STRPTR p;
 
@@ -182,12 +182,13 @@ static BOOL ArchiveManifestSuffix(STRPTR pkgName, STRPTR suffix)
 
 	MI_FormatFileStamp(stamp);
 	i = 0;
-	for (p = (STRPTR)NI_ARCHIVE_DIR; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
-	if (i < NI_MAX_PATH - 1) dst[i++] = '/';
-	for (p = pkgName; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
-	if (i < NI_MAX_PATH - 1) dst[i++] = '-';
-	for (p = stamp; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
-	for (p = suffix; *p && i < NI_MAX_PATH - 1;) dst[i++] = *p++;
+	MI_ShortName(name, pkgName, NI_ARCHIVE_NAME_MAX);
+	for (p = (STRPTR)NI_ARCHIVE_DIR; *p;) dst[i++] = *p++;
+	dst[i++] = '/';
+	for (p = (STRPTR)name; *p;) dst[i++] = *p++;
+	dst[i++] = '-';
+	for (p = stamp; *p;) dst[i++] = *p++;
+	for (p = (STRPTR)".old"; *p;) dst[i++] = *p++;
 	dst[i] = '\0';
 
 	/* AmigaDOS's Rename() fails outright if the destination already

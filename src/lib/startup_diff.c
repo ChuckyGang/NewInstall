@@ -46,15 +46,9 @@ static VOID BuildEndLine(char *out, ULONG outSize, STRPTR marker)
 	out[i] = '\0';
 }
 
-static VOID BuildSidecarPath(char *out, ULONG outSize, STRPTR pkgName)
+static VOID BuildSidecarPath(char *out, STRPTR pkgName)
 {
-	ULONG i = 0;
-	STRPTR p;
-	for (p = (STRPTR)NI_STARTUP_DIR; *p && i < outSize - 1;) out[i++] = *p++;
-	if (i < outSize - 1) out[i++] = '/';
-	for (p = pkgName; *p && i < outSize - 1;) out[i++] = *p++;
-	for (p = (STRPTR)".startupdiff"; *p && i < outSize - 1;) out[i++] = *p++;
-	out[i] = '\0';
+	MI_RecordPath(out, (STRPTR)NI_STARTUP_DIR, pkgName, (STRPTR)".startupdiff", 14);    /* and ".new" */
 }
 
 static BOOL PutBlock(BPTR fh, STRPTR beginLine, STRPTR lines, STRPTR endLine)
@@ -155,7 +149,7 @@ LONG SD_RecordDiff(STRPTR pkgName, STRPTR marker, STRPTR commandText)
 	if (!MI_EnsureRoot())
 		return 0;
 
-	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+	BuildSidecarPath(sidecarPath, pkgName);
 
 	fh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
 	if (fh) {
@@ -196,7 +190,7 @@ static VOID SD_DropRecord(STRPTR pkgName, ULONG diffId)
 	BOOL skipping = FALSE;
 	ULONG i;
 
-	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+	BuildSidecarPath(sidecarPath, pkgName);
 	for (i = 0; sidecarPath[i] && i < sizeof(newPath) - 5; i++) newPath[i] = sidecarPath[i];
 	newPath[i] = '\0';
 	for (i = 0; i < 4; i++) { ULONG n = 0; while (newPath[n]) n++; newPath[n] = ".new"[i]; newPath[n+1] = '\0'; }
@@ -225,7 +219,7 @@ static VOID SD_ForgetIfEmpty(STRPTR pkgName)
 	char sidecarPath[NI_MAX_PATH], line[SD_LINE_MAX];
 	BPTR fh;
 	BOOL anyLeft = FALSE;
-	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+	BuildSidecarPath(sidecarPath, pkgName);
 	fh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
 	if (!fh)
 		return;
@@ -246,7 +240,7 @@ BOOL SD_RevertDiff(STRPTR pkgName, ULONG diffId)
 	BPTR fh;
 	BOOL matching = FALSE;
 
-	BuildSidecarPath(sidecarPath, sizeof(sidecarPath), pkgName);
+	BuildSidecarPath(sidecarPath, pkgName);
 
 	fh = Open((STRPTR)sidecarPath, MODE_OLDFILE);
 	if (!fh)

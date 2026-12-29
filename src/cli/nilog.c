@@ -57,7 +57,8 @@ BOOL NILogOpen(STRPTR tag)
 
 	for (p = (STRPTR)NI_LOG_DIR; *p && pos < sizeof(logPath) - 40; p++) logPath[pos++] = *p;
 	logPath[pos++] = '/';
-	for (p = tag; *p && pos < sizeof(logPath) - 40; p++) {
+	/* 10 characters: with the date it is a name of 30, the most there can be */
+	for (p = tag, i = 0; *p && i < 10; p++, i++) {
 		char c = *p;
 		if (c == '/' || c == ':') c = '_';       /* keep it a plain file name */
 		logPath[pos++] = c;

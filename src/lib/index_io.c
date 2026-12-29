@@ -155,18 +155,7 @@ BOOL II_Rebuild(VOID)
 			while (ExNext(dirLock, fib)) {
 				if (EndsWith(fib->fib_FileName, (STRPTR)".manifest")) {
 					char pkgName[NI_MAX_NAME];
-					ULONG nameLen = 0;
-					STRPTR p;
-					for (p = fib->fib_FileName; *p; p++) nameLen++;
-					nameLen -= 9; /* strip ".manifest" */
-					if (nameLen >= NI_MAX_NAME)
-						nameLen = NI_MAX_NAME - 1;
-					{
-						ULONG i;
-						for (i = 0; i < nameLen; i++)
-							pkgName[i] = fib->fib_FileName[i];
-						pkgName[nameLen] = '\0';
-					}
+					MI_PackageName(pkgName, (STRPTR)fib->fib_FileName, 9);
 					if (!ScanManifestIntoIndex(pkgName, table)) complete = FALSE;
 				}
 			}

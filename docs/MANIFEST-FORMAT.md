@@ -12,7 +12,7 @@ path anyone could work around by hand) is a planned future improvement.
 ```
 NewInstall/
   packages/<pkg>.manifest[.partial|.aborted]
-  archive/<pkg>-<timestamp>.manifest
+  archive/<pkg>-<timestamp>.old
   index/files.idx
   startup/<pkg>.startupdiff
 ```
@@ -61,7 +61,7 @@ END
 ```
 
 Header fields:
-- `PACKAGE` — name, matches the filename (without `.manifest`).
+- `PACKAGE` — name, matches the filename (without `.manifest`), unless it has more than 13 characters: file names are then shortened to 8 characters, `~` and a checksum, as FFS allows 30 characters in all.
 - `VERSION` — free-form string from the install script.
 - `INSTALLED` — `YYYY-MM-DD HH:MM:SS`, set at `NI_BeginInstall`.
 - `SCRIPT` — full path (volume and drawers) of the install script that was
@@ -147,7 +147,7 @@ run, or on demand via `NewInstall VERIFY REBUILDINDEX`. Non-shared
 reference count is always implicitly 1 (owned solely by the package that
 created them).
 
-## `archive/<pkg>-<timestamp>.manifest`
+## `archive/<pkg>-<timestamp>.old`
 
 Where `NI_UninstallPackage` moves a package's manifest after processing it
 — never hard-deleted, matching the hand-inspectable, low-tech-friendly

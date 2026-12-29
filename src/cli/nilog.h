@@ -17,7 +17,7 @@
 
 #define NI_LOG_DIR "S:NewInstall/logs"
 
-/* Open the log for `tag` (package name / "uninstall-<pkg>").  Returns
+/* Open the log for `tag` (package name / "un-<pkg>").  Returns
  * FALSE (and logs nothing) if the directory cannot be created. */
 BOOL NILogOpen(STRPTR tag);
 VOID NILogClose(VOID);

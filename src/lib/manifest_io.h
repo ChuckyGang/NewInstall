@@ -14,6 +14,7 @@
 #define NI_ROOT_PATH    "S:NewInstall"
 #define NI_PACKAGES_DIR NI_ROOT_PATH "/packages"
 #define NI_ARCHIVE_DIR  NI_ROOT_PATH "/archive"
+#define NI_ARCHIVE_NAME_MAX 10  /* with "-yyyymmdd-hhmmss.old" it is 30 */
 #define NI_INDEX_DIR    NI_ROOT_PATH "/index"
 #define NI_STARTUP_DIR  NI_ROOT_PATH "/startup"
 /* The longest line in a record: two paths and some words. */
@@ -29,6 +30,13 @@ BOOL MI_EnsureRoot(VOID);
 /* out = NI_PACKAGES_DIR "/" pkgName suffix (e.g. suffix=".manifest" or
  * ".manifest.partial"), bounds-checked to NI_MAX_PATH. */
 VOID MI_PackagePath(char *out, STRPTR pkgName, STRPTR suffix);
+
+/* pkgName in at most max characters, see manifest_io.c.  out has NI_MAX_NAME. */
+VOID MI_ShortName(char *out, STRPTR pkgName, ULONG max);
+/* dir "/" pkgName (at most max characters) suffix.  out has NI_MAX_PATH. */
+VOID MI_RecordPath(char *out, STRPTR dir, STRPTR pkgName, STRPTR suffix, ULONG max);
+/* The package of a file in NI_PACKAGES_DIR.  out has NI_MAX_NAME. */
+VOID MI_PackageName(char *out, STRPTR fileName, ULONG suffixLen);
 
 /* ---- writing (used by api_register.c/api_record.c) ------------------ */
 

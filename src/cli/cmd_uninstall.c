@@ -35,13 +35,15 @@ static BOOL Same(STRPTR a, STRPTR b)
 	return !NameGreater(a, b) && !NameGreater(b, a);
 }
 
-static VOID ListLeftovers(STRPTR pkgName)
+static VOID ListLeftovers(STRPTR package)
 {
+	char pkgName[NI_MAX_NAME];
 	char newest[NI_MAX_PATH], path[NI_MAX_PATH], line[300], back[300];
 	BPTR lock, fh;
 	struct FileInfoBlock *fib;
 	ULONG plen = 0, i;
 
+	MI_ShortName(pkgName, package, NI_ARCHIVE_NAME_MAX);
 	while (pkgName[plen]) plen++;
 	newest[0] = back[0] = '\0';
 	lock = Lock((STRPTR)NI_ARCHIVE_DIR, ACCESS_READ);
@@ -111,7 +113,7 @@ BOOL UninstallPackage(STRPTR pkgName, ULONG flags, struct NIUninstallReport *rep
 
 	{
 		char tag[80]; ULONG i = 0; STRPTR p;
-		for (p = (STRPTR)"uninstall-"; *p && i < sizeof(tag) - 1;) tag[i++] = *p++;
+		for (p = (STRPTR)"un-"; *p && i < sizeof(tag) - 1;) tag[i++] = *p++;
 		for (p = pkgName; *p && i < sizeof(tag) - 1;) tag[i++] = *p++;
 		tag[i] = '\0';
 		NILogOpen((STRPTR)tag);

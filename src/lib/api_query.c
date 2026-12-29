@@ -77,15 +77,7 @@ STRPTR NI_NextPackageName(APTR iter)
 
 	while (ExNext(it->dirLock, it->fib)) {
 		if (EndsWith(it->fib->fib_FileName, (STRPTR)".manifest")) {
-			ULONG nameLen = 0, i;
-			STRPTR p;
-			for (p = it->fib->fib_FileName; *p; p++) nameLen++;
-			nameLen -= 9; /* strip ".manifest" */
-			if (nameLen >= NI_MAX_NAME)
-				nameLen = NI_MAX_NAME - 1;
-			for (i = 0; i < nameLen; i++)
-				it->current[i] = it->fib->fib_FileName[i];
-			it->current[nameLen] = '\0';
+			MI_PackageName(it->current, (STRPTR)it->fib->fib_FileName, 9);
 			return it->current;
 		}
 	}
@@ -201,17 +193,9 @@ BOOL NI_NextIncomplete(APTR iter, struct NIIncompleteInfo *out)
 		suffixLen = 17; /* strlen(".manifest.partial") == strlen(".manifest.aborted") == 17 */
 
 		{
-			ULONG nameLen = 0, i;
-			STRPTR p;
 			BPTR fh;
 
-			for (p = it->fib->fib_FileName; *p; p++) nameLen++;
-			nameLen -= suffixLen;
-			if (nameLen >= NI_MAX_NAME)
-				nameLen = NI_MAX_NAME - 1;
-			for (i = 0; i < nameLen; i++)
-				out->Name[i] = it->fib->fib_FileName[i];
-			out->Name[nameLen] = '\0';
+			MI_PackageName(out->Name, (STRPTR)it->fib->fib_FileName, suffixLen);
 			out->Status = isPartial ? NI_INCOMPLETE_PARTIAL : NI_INCOMPLETE_ABORTED;
 
 			/* Count ENTRY lines directly rather than reusing

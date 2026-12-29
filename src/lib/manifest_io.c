@@ -187,15 +187,109 @@ BOOL MI_EnsureRoot(VOID)
 		&& EnsureDir((STRPTR)NI_STARTUP_DIR);
 }
 
-VOID MI_PackagePath(char *out, STRPTR pkgName, STRPTR suffix)
+/* The Amiga's own file system cuts names off after 30 characters, and then
+ * the ending is lost: the record of "CygnusEd Professional 4" could not be
+ * found again.  A longer name than max becomes its beginning, a '~' and a
+ * checksum of all of it. */
+VOID MI_ShortName(char *out, STRPTR pkgName, ULONG max)
+{
+	static const char digits[] = "0123456789abcdef";
+	ULONG len = 0, hash = 0, i;
+
+	for (; pkgName[len] && len < NI_MAX_NAME - 1; len++) {
+		UBYTE c = (UBYTE)pkgName[len];
+		hash = hash * 31 + ((c >= 'A' && c <= 'Z') ? c + 32u : c);
+	}
+	if (len <= max) {
+		for (i = 0; i < len; i++) out[i] = pkgName[i];
+		out[len] = '\0';
+		return;
+	}
+	hash ^= hash >> 16;
+	for (i = 0; i < max - 5; i++) out[i] = pkgName[i];
+	out[i++] = '~';
+	out[i++] = digits[(hash >> 12) & 15];
+	out[i++] = digits[(hash >> 8) & 15];
+	out[i++] = digits[(hash >> 4) & 15];
+	out[i++] = digits[hash & 15];
+	out[i] = '\0';
+}
+
+static VOID JoinPath(char *out, STRPTR dir, STRPTR name, STRPTR suffix)
 {
 	ULONG i = 0;
-	STRPTR p;
-	for (p = (STRPTR)NI_PACKAGES_DIR; *p && i < NI_MAX_PATH - 1;) out[i++] = *p++;
-	if (i < NI_MAX_PATH - 1) out[i++] = '/';
-	for (p = pkgName; *p && i < NI_MAX_PATH - 1;) out[i++] = *p++;
-	for (p = suffix; *p && i < NI_MAX_PATH - 1;) out[i++] = *p++;
+	while (*dir && i < NI_MAX_PATH - 2) out[i++] = *dir++;
+	out[i++] = '/';
+	while (*name && i < NI_MAX_PATH - 1) out[i++] = *name++;
+	while (*suffix && i < NI_MAX_PATH - 1) out[i++] = *suffix++;
 	out[i] = '\0';
+}
+
+/* TRUE if this file is there under its whole name, not one that was cut off. */
+static BOOL IsThere(STRPTR path)
+{
+	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+	BPTR lock = fib ? Lock(path, ACCESS_READ) : 0;
+	BOOL yes = FALSE;
+	if (lock) {
+		if (Examine(lock, fib)) {
+			STRPTR a = FilePart(path), b = (STRPTR)fib->fib_FileName;
+			while (*a && *b) { a++; b++; }
+			yes = !*a && !*b;
+		}
+		UnLock(lock);
+	}
+	if (fib) FreeDosObject(DOS_FIB, fib);
+	return yes;
+}
+
+VOID MI_RecordPath(char *out, STRPTR dir, STRPTR pkgName, STRPTR suffix, ULONG max)
+{
+	char name[NI_MAX_NAME];
+	ULONG len = 0;
+
+	MI_ShortName(name, pkgName, max);
+	while (pkgName[len]) len++;
+	if (len > max) {
+		/* one that was made before names were shortened */
+		JoinPath(out, dir, pkgName, suffix);
+		if (IsThere((STRPTR)out)) return;
+	}
+	JoinPath(out, dir, (STRPTR)name, suffix);
+}
+
+#define PACKAGE_NAME_MAX 13     /* and ".manifest.partial" is 30 */
+
+VOID MI_PackagePath(char *out, STRPTR pkgName, STRPTR suffix)
+{
+	MI_RecordPath(out, (STRPTR)NI_PACKAGES_DIR, pkgName, suffix, PACKAGE_NAME_MAX);
+}
+
+/* The package that a file in packages/ belongs to: fileName without the
+ * suffixLen last characters or, if that was shortened, what the record says. */
+VOID MI_PackageName(char *out, STRPTR fileName, ULONG suffixLen)
+{
+	char path[NI_MAX_PATH], line[NI_LINE_SIZE], shortName[NI_MAX_NAME];
+	ULONG len = 0, i;
+	BPTR fh;
+
+	while (fileName[len]) len++;
+	len = len > suffixLen ? len - suffixLen : 0;
+	if (len >= NI_MAX_NAME) len = NI_MAX_NAME - 1;
+	for (i = 0; i < len; i++) out[i] = fileName[i];
+	out[len] = '\0';
+	if (len != PACKAGE_NAME_MAX || out[len - 5] != '~') return;
+
+	JoinPath(path, (STRPTR)NI_PACKAGES_DIR, fileName, (STRPTR)"");
+	fh = Open((STRPTR)path, MODE_OLDFILE);
+	if (!fh) return;
+	if (MI_ReadLine(fh, line, sizeof(line)) && StartsWith((STRPTR)line, (STRPTR)"PACKAGE=")) {
+		line[8 + NI_MAX_NAME - 1] = '\0';
+		MI_ShortName(shortName, (STRPTR)line + 8, PACKAGE_NAME_MAX);
+		if (StrEq((STRPTR)shortName, (STRPTR)out))
+			for (i = 0; (out[i] = line[8 + i]); i++) ;
+	}
+	Close(fh);
 }
 
 /* Same "keep everything up to and including the last separator"
@@ -237,6 +331,9 @@ BPTR MI_CreatePartial(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
 	if (!MI_EnsureRoot())
 		return 0;
 
+	/* one with a long name from an earlier version would be found instead */
+	MI_PackagePath(path, pkgName, (STRPTR)".manifest.partial");
+	DeleteFile((STRPTR)path);
 	MI_PackagePath(path, pkgName, (STRPTR)".manifest.partial");
 	fh = Open(path, MODE_NEWFILE);
 	if (!fh)
