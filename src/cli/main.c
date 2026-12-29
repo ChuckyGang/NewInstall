@@ -596,7 +596,8 @@ static BOOL ToolTypeFalse(struct Library *IconBase, struct DiskObject *o, STRPTR
 static void RunFromWorkbench(struct WBStartup *wb)
 {
 	char path[NI_MAX_PATH];
-	BPTR con;
+	BPTR con, conIn = 0;
+	struct MsgPort *savedConsole = NULL;
 	BOOL haveScript = FALSE, manage = FALSE;
 	struct Process *me = (struct Process *)FindTask(NULL);
 	APTR savedWindowPtr = me->pr_WindowPtr;
@@ -626,7 +627,12 @@ static void RunFromWorkbench(struct WBStartup *wb)
 	con = Open((STRPTR)"CON:20/20/600/150/NewInstall/AUTO/CLOSE/WAIT", MODE_NEWFILE);
 	if (con) {
 		SelectOutput(con);
-		SelectInput(con);
+		/* Input is a handle of its own on the same console: a command that
+		 * gets one handle for both freezes the machine as soon as it returns
+		 * a failure code (MuLib's TestCPU). */
+		savedConsole = SetConsoleTask(((struct FileHandle *)BADDR(con))->fh_Type);
+		conIn = Open((STRPTR)"*", MODE_OLDFILE);
+		SelectInput(conIn);             /* none: commands get NIL: */
 	}
 
 	PrintBuildStamp();
@@ -722,8 +728,13 @@ static void RunFromWorkbench(struct WBStartup *wb)
 		PrintBuildStamp();
 	}
 
-	if (con)
+	if (con) {
+		SelectInput(0);
+		SelectOutput(0);
+		SetConsoleTask(savedConsole);
+		if (conIn) Close(conIn);
 		Close(con);
+	}
 
 	me->pr_WindowPtr = savedWindowPtr;
 }

@@ -19,6 +19,7 @@
 #include <proto/dos.h>
 
 #include "eval.h"
+#include "runscript.h"
 #include "../lib/niapi.h"
 #include "nilog.h"
 
@@ -86,16 +87,28 @@ static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd, BOOL useExecuteDir
 	NILogOnly("[run] %s\n", (ULONG)cmd);
 	/* Like the real Installer, an interactive console is handed on to the
 	 * command so it can prompt (AmiTCP's setup runs its own `login`); only
-	 * a non-interactive Input() (WB launch, redirection) gets NIL:. */
+	 * a non-interactive Input() (redirection) gets NIL:.  Never the same
+	 * handle for input and output: that freezes the machine. */
 	nilIn = 0;
-	if (!(Input() && IsInteractive(Input())))
+	if (!Input() || Input() == Output() || !IsInteractive(Input()))
 		nilIn = Open((STRPTR)"NIL:", MODE_OLDFILE);
 
 	tags[0].ti_Tag = SYS_Input;  tags[0].ti_Data = nilIn ? (ULONG)nilIn : (ULONG)Input();
 	tags[1].ti_Tag = SYS_Output; tags[1].ti_Data = (ULONG)Output();
 	tags[2].ti_Tag = TAG_DONE;   tags[2].ti_Data = 0;
 
-	rc = SystemTagList(cmd, tags);
+	/* From an icon the Shell's "failed returncode 10" would open a console
+	 * window; the script looks at the code itself. */
+	if (runOptions.fromIcon) {
+		static char quiet[1100];
+		STRPTR p = (STRPTR)"FailAt 2147483647\n", q = cmd;
+		ULONG n = 0;
+		while (*p) quiet[n++] = *p++;
+		while (*q && n < sizeof(quiet) - 1) quiet[n++] = *q++;
+		quiet[n] = '\0';
+		rc = SystemTagList((STRPTR)quiet, tags);
+	} else
+		rc = SystemTagList(cmd, tags);
 
 	/* Per the guide's "@ioerr" note: "Starting with Installer V42,
 	 * this variable is also set by the run, execute, and rexx
