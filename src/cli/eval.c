@@ -6,9 +6,11 @@
  * IsTruthy) those handlers use.
  */
 #include <exec/types.h>
+#include <proto/exec.h>
 #include <proto/dos.h>
 
 #include "eval.h"
+#include "../lib/niapi.h"
 #include "nilog.h"
 #include "answerfile.h"
 #include "ui.h"
@@ -273,6 +275,73 @@ STRPTR FormatHex8(struct Arena *arena, ULONG val)
 	return out;
 }
 
+/* ---- a text that grows ----------------------------------------------- */
+
+struct Text {
+	struct Arena *arena;
+	char *p;
+	ULONG len, size;
+	BOOL full;              /* no memory: the rest is lost */
+	char first[256];
+};
+
+static VOID TextInit(struct Text *t, struct Arena *arena)
+{
+	t->arena = arena; t->p = t->first; t->len = 0; t->size = sizeof(t->first); t->full = FALSE;
+}
+
+static VOID TextPut(struct Text *t, char c)
+{
+	if (t->len + 1 >= t->size) {
+		char *more = t->full ? NULL : ArenaAlloc(t->arena, t->size * 4);
+		if (!more) { t->full = TRUE; return; }
+		CopyMem(t->p, more, t->len);
+		t->p = more;
+		t->size *= 4;
+	}
+	t->p[t->len++] = c;
+}
+
+static STRPTR TextEnd(struct Text *t)
+{
+	char *out = t->p;
+	t->p[t->len] = '\0';
+	if (t->p == t->first) {
+		out = ArenaAlloc(t->arena, t->len + 1);
+		if (!out) return (STRPTR)"";
+		CopyMem(t->first, out, t->len + 1);
+	}
+	return (STRPTR)out;
+}
+
+static LONG TextNumber(STRPTR s)
+{
+	LONG v = 0;
+	BOOL neg = *s == '-';
+	if (neg) s++;
+	while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+	return neg ? -v : v;
+}
+
+STRPTR JoinArgs(struct EvalCtx *ctx, struct SExpr *call, UWORD first)
+{
+	struct Text t;
+	UWORD i;
+	TextInit(&t, ctx->arena);
+	for (i = first; i < call->nchild; i++) {
+		struct SExpr *c = call->u.children[i];
+		STRPTR s;
+		if (c->type == SX_LIST && c->nchild >= 1 && c->u.children[0]->type == SX_SYMBOL) {
+			STRPTR w = c->u.children[0]->u.text;
+			if ((c->nchild == 1 && (StrEqCI(w, (STRPTR)"all") || StrEqCI(w, (STRPTR)"quiet"))) ||
+			    StrEqCI(w, (STRPTR)"help"))
+				continue;
+		}
+		for (s = Eval(ctx, c); *s; s++) TextPut(&t, *s);
+	}
+	return TextEnd(&t);
+}
+
 static STRPTR EvalBlock(struct EvalCtx *ctx, struct SExpr *block)
 {
 	STRPTR result = (STRPTR)"";
@@ -317,7 +386,7 @@ static STRPTR CallProcedure(struct EvalCtx *ctx, struct SExpr *def, struct SExpr
  * statement's own first element is a string literal rather than a
  * primitive name, the whole thing is a sprintf/RawDoFmt-style format
  * operation -- `("copying %s" name)` becomes "copying <name's value>".
- * Handles the two documented conversions, `%s` and `%ld`; anything else
+ * Handles what RawDoFmt() does with `%s`, `%ld` and `%lx`; anything else
  * (including the common case of ZERO %-directives at all, e.g. a plain
  * string just wrapped in its own parens for grouping/quoting, which
  * turned out to be a common real-world idiom) is copied through
@@ -335,35 +404,45 @@ static STRPTR CallProcedure(struct EvalCtx *ctx, struct SExpr *def, struct SExpr
  * script's actual "add this assign to LIBS:" command line. */
 static STRPTR EvalStringSubst(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR fmt = Eval(ctx, call->u.children[0]);
-	char *out = ArenaAlloc(ctx->arena, 512);
-	ULONG pos = 0;
-	UWORD argIdx = 1;
+	struct Text t;
 	STRPTR p;
+	UWORD argIdx = 1;
 
-	if (!out)
-		return (STRPTR)"";
+	TextInit(&t, ctx->arena);
+	for (p = Eval(ctx, call->u.children[0]); *p; p++) {
+		STRPTR q = p + 1, val;
+		BOOL left = FALSE, zero = FALSE;
+		LONG width = 0, limit = -1, len = 0;
 
-	for (p = fmt; *p && pos < 511; p++) {
-		STRPTR val, v;
-		if (*p != '%' || !p[1]) {
-			out[pos++] = *p;
+		if (*p != '%') { TextPut(&t, *p); continue; }
+		if (*q == '%') { TextPut(&t, '%'); p = q; continue; }
+		/* like RawDoFmt(): %[-][0][width][.limit][l]type */
+		if (*q == '-') { left = TRUE; q++; }
+		if (*q == '0') { zero = TRUE; q++; }
+		while (*q >= '0' && *q <= '9') width = width * 10 + (*q++ - '0');
+		if (*q == '.') for (q++, limit = 0; *q >= '0' && *q <= '9'; ) limit = limit * 10 + (*q++ - '0');
+		if (*q == 'l') q++;
+		if (*q != 's' && *q != 'd' && *q != 'u' && *q != 'x' && *q != 'X') {
+			TextPut(&t, '%');       /* not a format: as it is */
 			continue;
 		}
-		if (p[1] == 's') {
-			val = (argIdx < call->nchild) ? Eval(ctx, call->u.children[argIdx++]) : (STRPTR)"";
-			for (v = val; *v && pos < 511; v++) out[pos++] = *v;
-			p += 1;
-		} else if (p[1] == 'l' && p[2] == 'd') {
-			val = (argIdx < call->nchild) ? Eval(ctx, call->u.children[argIdx++]) : (STRPTR)"";
-			for (v = val; *v && pos < 511; v++) out[pos++] = *v;
-			p += 2;
-		} else {
-			out[pos++] = *p; /* unrecognized %-sequence: copy the '%' literally */
+		val = argIdx < call->nchild ? Eval(ctx, call->u.children[argIdx++]) : (STRPTR)"";
+		if (*q == 'x' || *q == 'X') {
+			val = FormatHex8(ctx->arena, (ULONG)TextNumber(val));
+			while (*val == '0' && val[1]) val++;
 		}
+		while (val[len] && (limit < 0 || len < limit)) len++;
+		if (width > 200) width = 200;
+		if (!left) for (width -= len; width > 0; width--) TextPut(&t, zero && *q != 's' ? '0' : ' ');
+		else width -= len;
+		while (len-- > 0) {
+			TextPut(&t, *q == 'x' || *q == 'X' ? (*val >= 'a' && *val <= 'z' ? *val - 32 : *val) : *val);
+			val++;
+		}
+		for (; width > 0; width--) TextPut(&t, ' ');
+		p = q;
 	}
-	out[pos] = '\0';
-	return out;
+	return TextEnd(&t);
 }
 
 BOOL Pretending(struct EvalCtx *ctx, struct SExpr *call)
@@ -378,6 +457,62 @@ VOID AbortByUser(struct EvalCtx *ctx)
 {
 	ctx->done = TRUE;
 	ctx->success = FALSE;
+	ctx->failed = TRUE;
+}
+
+VOID RaiseError(struct EvalCtx *ctx, LONG type, LONG dosErr, STRPTR text, STRPTR name)
+{
+	char buf[NI_MAX_PATH + 240], reason[84];
+	ULONG n = 0;
+	STRPTR p;
+
+	if (ctx->done)
+		return;
+	if (type == NI_ERR_DOS)
+		EnvSet(ctx->env, (STRPTR)"@ioerr", FormatNumber(ctx->arena, dosErr));
+	ctx->done = TRUE;
+	ctx->success = FALSE;
+
+	for (p = text; *p && n < 140; ) buf[n++] = *p++;
+	if (name) {
+		buf[n++] = ' '; buf[n++] = '"';
+		for (p = name; *p && n < NI_MAX_PATH + 140; ) buf[n++] = *p++;
+		buf[n++] = '"';
+	}
+	buf[n] = '\0';
+	if (ctx->trapDepth) {
+		ctx->error = type;
+		NILogOnly("[trapped] %s\n", (ULONG)(STRPTR)buf);
+		return;
+	}
+	ctx->failed = TRUE;
+	if (type == NI_ERR_DOS && dosErr && Fault(dosErr, (STRPTR)"", (STRPTR)reason, sizeof(reason))) {
+		for (p = (STRPTR)"\n\nDOS Error Type: "; *p; ) buf[n++] = *p++;
+		for (p = (STRPTR)reason; *p == ':' || *p == ' '; ) p++;
+		while (*p && n < sizeof(buf) - 1) buf[n++] = *p++;
+		buf[n] = '\0';
+	}
+	NILogPrintf("Install aborted: %s\n", (ULONG)(STRPTR)buf);
+	UI_CopyEnd();
+	if (UI_IsOpen())
+		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", (STRPTR)buf);
+}
+
+/* The page for (confirm) of the statements that have no page of their own:
+ * copying and startup have. */
+static LONG ConfirmStatement(struct EvalCtx *ctx, struct SExpr *call)
+{
+	STRPTR prompt;
+	LONG r;
+	if (!UI_IsOpen() || !ConfirmWanted(ctx, call))
+		return UI_OK;
+	prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
+	if (!prompt || !*prompt)
+		return UI_OK;
+	r = UI_Confirm(prompt, FindKeywordArg(ctx, call, (STRPTR)"help"), (STRPTR)"Proceed");
+	NILogOnly("[confirm] %s -> %s\n", (ULONG)prompt,
+		(ULONG)(STRPTR)(r == UI_ABORT ? "Abort" : r == UI_SKIP ? "Skip" : "Proceed"));
+	return r;
 }
 
 /* Statements that change the system.  The copy statements and startup look at
@@ -404,7 +539,8 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR name;
 	ULONG i;
 
-	if (call->nchild == 0)
+	/* an error or abort happened: nothing is done any more */
+	if (call->nchild == 0 || ctx->done)
 		return (STRPTR)"";
 
 	/* Real Installer's "block" mechanism (confirmed against the actual
@@ -433,8 +569,12 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 			STRPTR r;
 			BOOL own = FALSE;
 			if (ChangesSystem(call, name, &own)) {
+				if (!own) {
+					LONG c = ConfirmStatement(ctx, call);
+					if (c == UI_ABORT) AbortByUser(ctx);
+					if (c == UI_ABORT || c == UI_SKIP) return (STRPTR)"0";
+				}
 				if (!own && Pretending(ctx, call)) {
-					ctx->lastFailed = FALSE;
 					/* what success looks like: run & co. return 0,
 					 * makedir and the rest are rarely looked at */
 					return (name[0] == 'r' || name[0] == 'R' || name[0] == 'e' || name[0] == 'E') &&
@@ -498,7 +638,7 @@ STRPTR Eval(struct EvalCtx *ctx, struct SExpr *expr)
 		return (STRPTR)NI_Unset;
 	case SX_VAR: {
 		/* $name, this interpreter's own way to read a variable */
-		char hash[NI_ENV_NAME_MAX];
+		char hash[128];
 		ULONG n = 0;
 		STRPTR p = expr->u.text;
 		if (EnvHas(ctx->env, p))
@@ -548,22 +688,7 @@ STRPTR FindKeywordArg(struct EvalCtx *ctx, struct SExpr *call, STRPTR keyword)
 		if (child->type == SX_LIST && child->nchild >= 2 &&
 			child->u.children[0]->type == SX_SYMBOL &&
 			StrEqCI(child->u.children[0]->u.text, keyword)) {
-			if (child->nchild == 2)
-				return Eval(ctx, child->u.children[1]);
-			{
-				char *buf = ArenaAlloc(ctx->arena, 2048);
-				ULONG pos = 0;
-				UWORD j;
-				if (!buf)
-					return Eval(ctx, child->u.children[1]);
-				for (j = 1; j < child->nchild; j++) {
-					STRPTR s = Eval(ctx, child->u.children[j]);
-					while (*s && pos < 2047)
-						buf[pos++] = *s++;
-				}
-				buf[pos] = '\0';
-				return (STRPTR)buf;
-			}
+			return child->nchild == 2 ? Eval(ctx, child->u.children[1]) : JoinArgs(ctx, child, 1);
 		}
 	}
 	return NULL;

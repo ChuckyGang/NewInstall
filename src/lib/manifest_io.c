@@ -5,8 +5,10 @@
  * (and the AllocMem behind it) belongs to api_register.c/api_query.c.
  */
 #include <exec/types.h>
+#include <exec/memory.h>
 #include <dos/dos.h>
 #include <dos/datetime.h>
+#include <proto/exec.h>
 #include <proto/dos.h>
 
 #include "manifest_io.h"
@@ -276,9 +278,110 @@ BOOL MI_AppendNote(BPTR fh, STRPTR text)
 	return r == 0;
 }
 
+/* ---- installing again ------------------------------------------------ */
+
+/* What identifies an ENTRY line: its type and its path (or marker), that is
+ * everything up to the second pair of quotes. */
+struct Key {
+	struct Key *next;
+	ULONG allocSize;
+	char  text[1];
+};
+#define KEY_BUCKETS 128
+
+static char UpC(char c) { return (char)((c >= 'a' && c <= 'z') ? c - 32 : c); }
+
+static ULONG KeyLength(STRPTR line)
+{
+	ULONG n = 0, quotes = 0;
+	while (line[n] && quotes < 2) if (line[n++] == '"') quotes++;
+	return n;
+}
+
+static struct Key **KeyBucket(struct Key **table, STRPTR line, ULONG len)
+{
+	ULONG hash = 0, i;
+	for (i = 0; i < len; i++) hash = hash * 31 + (UBYTE)UpC(line[i]);
+	return table + hash % KEY_BUCKETS;
+}
+
+static BOOL HasKey(struct Key **table, STRPTR line)
+{
+	ULONG len = KeyLength(line), i;
+	struct Key *k;
+	for (k = *KeyBucket(table, line, len); k; k = k->next) {
+		for (i = 0; i < len && UpC(k->text[i]) == UpC(line[i]); i++) ;
+		if (i == len && !k->text[i]) return TRUE;
+	}
+	return FALSE;
+}
+
+/* A package that is installed again leaves alone what is there in the same
+ * version, so the new record does not have it.  Puts the entries that only
+ * the old record has in front of the new ones: they are the older ones, and
+ * are undone last.  FALSE: nothing was changed. */
+static BOOL MergeOldRecord(STRPTR partial, STRPTR final, STRPTR merged)
+{
+	struct Key **table;
+	char line[NI_LINE_SIZE];
+	BPTR in, out = 0;
+	BOOL ok = FALSE;
+	ULONG i;
+
+	in = Open(partial, MODE_OLDFILE);
+	if (!in) return FALSE;
+	table = AllocMem(sizeof(struct Key *) * KEY_BUCKETS, MEMF_CLEAR);
+	if (table) {
+		ok = TRUE;
+		while (ok && FGets(in, (STRPTR)line, sizeof(line))) {
+			ULONG len = KeyLength(line);
+			struct Key *k, **bucket;
+			if (!StartsWith(line, (STRPTR)"ENTRY ") || HasKey(table, line)) continue;
+			k = AllocMem(sizeof(struct Key) + len, MEMF_ANY);
+			if (!k) { ok = FALSE; break; }
+			k->allocSize = sizeof(struct Key) + len;
+			for (i = 0; i < len; i++) k->text[i] = line[i];
+			k->text[len] = '\0';
+			bucket = KeyBucket(table, line, len);
+			k->next = *bucket;
+			*bucket = k;
+		}
+		Close(in);                  /* from the start again */
+		in = Open(partial, MODE_OLDFILE);
+		if (!in) ok = FALSE;
+		if (ok) ok = (out = Open(merged, MODE_NEWFILE)) != 0;
+		if (ok) {
+			BPTR old;
+			while (FGets(in, (STRPTR)line, sizeof(line))) {     /* the header */
+				if (FPuts(out, (STRPTR)line)) ok = FALSE;
+				if (line[0] == '\n') break;
+			}
+			old = Open(final, MODE_OLDFILE);
+			if (old) {
+				while (FGets(old, (STRPTR)line, sizeof(line)))
+					if (StartsWith(line, (STRPTR)"ENTRY ") && !HasKey(table, line) && FPuts(out, (STRPTR)line))
+						ok = FALSE;
+				Close(old);
+			} else
+				ok = FALSE;
+			while (FGets(in, (STRPTR)line, sizeof(line)))
+				if (FPuts(out, (STRPTR)line)) ok = FALSE;
+			if (!Close(out)) ok = FALSE;
+			if (!ok) DeleteFile(merged);
+		}
+		for (i = 0; i < KEY_BUCKETS; i++) {
+			struct Key *k = table[i], *next;
+			for (; k; k = next) { next = k->next; FreeMem(k, k->allocSize); }
+		}
+		FreeMem(table, sizeof(struct Key *) * KEY_BUCKETS);
+	}
+	if (in) Close(in);
+	return ok;
+}
+
 BOOL MI_FinishAndCommit(BPTR fh, STRPTR pkgName)
 {
-	char partial[NI_MAX_PATH], final[NI_MAX_PATH];
+	char partial[NI_MAX_PATH], final[NI_MAX_PATH], merged[NI_MAX_PATH];
 
 	FPuts(fh, (STRPTR)"END\n");
 	Close(fh);
@@ -295,6 +398,14 @@ BOOL MI_FinishAndCommit(BPTR fh, STRPTR pkgName)
 	 * detection/prompt for "already installed" is a Phase 5 UX concern,
 	 * not a crash-safety one -- this is only about not silently losing
 	 * the new manifest on a same-name reinstall. */
+	MI_PackagePath(merged, pkgName, (STRPTR)".manifest.merged");
+	if (MergeOldRecord(partial, final, merged)) {
+		DeleteFile(final);
+		if (Rename(merged, final)) {
+			DeleteFile(partial);
+			return TRUE;
+		}
+	}
 	DeleteFile(final);
 	return Rename(partial, final) != 0;
 }
@@ -379,7 +490,7 @@ BOOL MI_GetToken(STRPTR line, STRPTR key, char *out, ULONG outSize)
 BOOL MI_ReadPackageInfo(STRPTR pkgName, struct NIPackageInfo *out)
 {
 	char path[NI_MAX_PATH];
-	char line[256];
+	char line[NI_LINE_SIZE];
 	BPTR fh;
 	BOOL sawPackage = FALSE;
 	char tok[16];
@@ -467,7 +578,7 @@ BOOL MI_ReadPackageInfo(STRPTR pkgName, struct NIPackageInfo *out)
 BPTR MI_OpenEntries(STRPTR pkgName)
 {
 	char path[NI_MAX_PATH];
-	char line[256];
+	char line[NI_LINE_SIZE];
 	BPTR fh;
 
 	MI_PackagePath(path, pkgName, (STRPTR)".manifest");
@@ -487,7 +598,7 @@ BPTR MI_OpenEntries(STRPTR pkgName)
 BPTR MI_OpenPartialEntries(STRPTR pkgName)
 {
 	char path[NI_MAX_PATH];
-	char line[256];
+	char line[NI_LINE_SIZE];
 	BPTR fh;
 
 	MI_PackagePath(path, pkgName, (STRPTR)".manifest.partial");
@@ -506,7 +617,7 @@ BPTR MI_OpenPartialEntries(STRPTR pkgName)
 BPTR MI_OpenAbortedEntries(STRPTR pkgName)
 {
 	char path[NI_MAX_PATH];
-	char line[256];
+	char line[NI_LINE_SIZE];
 	BPTR fh;
 
 	MI_PackagePath(path, pkgName, (STRPTR)".manifest.aborted");
@@ -524,7 +635,7 @@ BPTR MI_OpenAbortedEntries(STRPTR pkgName)
 
 BOOL MI_ReadNextEntry(BPTR fh, struct NIFileEntry *out)
 {
-	char line[256];
+	char line[NI_LINE_SIZE];
 	char tok[NI_MAX_PATH];
 
 	for (;;) {
@@ -545,6 +656,7 @@ BOOL MI_ReadNextEntry(BPTR fh, struct NIFileEntry *out)
 		out->Checksum = 0;
 		out->Before[0] = '\0';
 		out->After[0] = '\0';
+		out->From[0] = '\0';
 
 		if (!MI_GetToken(line, (STRPTR)"TYPE", tok, sizeof(tok)))
 			continue;
@@ -554,6 +666,8 @@ BOOL MI_ReadNextEntry(BPTR fh, struct NIFileEntry *out)
 		else if (StrEq(tok, (STRPTR)"ASSIGN")) out->Type = NI_ENTRY_ASSIGN;
 		else if (StrEq(tok, (STRPTR)"TOOLTYPE")) out->Type = NI_ENTRY_TOOLTYPE;
 		else if (StrEq(tok, (STRPTR)"STARTUP")) out->Type = NI_ENTRY_STARTUP;
+		else if (StrEq(tok, (STRPTR)"RENAME")) out->Type = NI_ENTRY_RENAME;
+		else if (StrEq(tok, (STRPTR)"REPLACED")) out->Type = NI_ENTRY_REPLACED;
 		else continue;
 
 		MI_GetToken(line, (STRPTR)"PATH", out->Path, sizeof(out->Path));
@@ -570,6 +684,8 @@ BOOL MI_ReadNextEntry(BPTR fh, struct NIFileEntry *out)
 				out->Checksum = HexToUlong(tok);
 		} else if (out->Type == NI_ENTRY_ASSIGN) {
 			MI_GetToken(line, (STRPTR)"NAME", out->Name, sizeof(out->Name));
+		} else if (out->Type == NI_ENTRY_RENAME || out->Type == NI_ENTRY_REPLACED) {
+			MI_GetToken(line, (STRPTR)"FROM", out->From, sizeof(out->From));
 		} else if (out->Type == NI_ENTRY_TOOLTYPE) {
 			MI_GetToken(line, (STRPTR)"BEFORE", out->Before, sizeof(out->Before));
 			MI_GetToken(line, (STRPTR)"AFTER", out->After, sizeof(out->After));

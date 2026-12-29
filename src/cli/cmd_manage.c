@@ -145,6 +145,8 @@ static VOID ShowInfo(struct Pkg *pkg)
 			if (pass == 0) {
 				while (e.Path[len]) len++;
 				need += len + 4;
+				for (len = 0; e.From[len]; len++) ;
+				if (len) need += len + 30;
 				if (e.Type == NI_ENTRY_FILE) {
 					files++;
 					kb += e.Size / 1024;
@@ -188,6 +190,8 @@ static VOID ShowInfo(struct Pkg *pkg)
 			while (NI_NextPackageFile(iter, &e)) {
 				if (e.Type == NI_ENTRY_STARTUP) AddField(&t, (STRPTR)"Lines in S:User-Startup: ", (STRPTR)e.Name);
 				if (e.Type == NI_ENTRY_ASSIGN) AddField(&t, (STRPTR)"Assign: ", (STRPTR)e.Name);
+				if (e.Type == NI_ENTRY_REPLACED) AddField(&t, (STRPTR)"Replaced, will be put back: ", (STRPTR)e.Path);
+				if (e.Type == NI_ENTRY_RENAME) AddField(&t, (STRPTR)"Renamed, will be undone: ", (STRPTR)e.From);
 				if (e.Type == NI_ENTRY_TOOLTYPE) AddField(&t, (STRPTR)"Icon settings: ", (STRPTR)e.Path);
 			}
 			NI_ClosePackageFiles(iter);

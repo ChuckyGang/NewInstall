@@ -293,7 +293,6 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 	BOOL foundAny = FALSE;
 
 	if (call->nchild < 2 || call->u.children[1]->type == SX_LIST) {
-		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
 	marker = Eval(ctx, call->u.children[1]);
@@ -322,7 +321,6 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 	cmdBuf[pos] = '\0';
 
 	if (!foundAny) {
-		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
 
@@ -337,31 +335,27 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 				/* Abort: same rollback-prompt path as an explicit
 				 * (abort) or a dialog's own Abort gadget -- see
 				 * runscript.c's abort branch. */
-				ctx->done = TRUE;
-				ctx->success = FALSE;
+				AbortByUser(ctx);
 				return marker;
 			}
 			if (gadget == 2) {
 				/* Skip This Part: leave User-Startup untouched, let
 				 * the rest of the script keep running. */
-				ctx->lastFailed = FALSE;
 				return marker;
 			}
 		}
 	}
 
 	if (Pretending(ctx, call)) {
-		ctx->lastFailed = FALSE;
 		return marker;
 	}
 
 	EnsureUserStartupIsSourced();
 
 	if (!ApplyStartupBlock(marker, (STRPTR)cmdBuf)) {
-		ctx->lastFailed = TRUE;
+		RaiseError(ctx, NI_ERR_DOS, IoErr(), (STRPTR)"Can't change", (STRPTR)"S:User-Startup");
 		return (STRPTR)"";
 	}
-	ctx->lastFailed = FALSE;
 
 	NI_RecordStartupDiff(ctx->session, marker, (STRPTR)cmdBuf);
 	return marker;

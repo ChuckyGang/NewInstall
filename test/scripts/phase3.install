@@ -46,13 +46,13 @@
 )
 
 (onerror (message "onerror ran"))
-(trap (copyfiles (source "SYS:DoesNotExist") (dest "SYS:Phase3Test/nope")))
+(trap 31 (copyfiles (source "SYS:DoesNotExist") (dest "SYS:Phase3Test/nope")))
 (message "after trap")
 
-(rename (oldname "SYS:Phase3Test/notes.txt") (newname "SYS:Phase3Test/renamed.txt"))
+(rename "SYS:Phase3Test/notes.txt" "SYS:Phase3Test/renamed.txt")
 (delete "SYS:Phase3Test/renamed.txt")
 
-(execute "C:Date >NIL:")
+(run "C:Date >NIL:")
 
 (working "wrapping up")
 (complete)

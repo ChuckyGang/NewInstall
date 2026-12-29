@@ -121,6 +121,8 @@ STRPTR PrimDiv(struct EvalCtx *ctx, struct SExpr *call)
 {
 	LONG a = ParseNum(EvalArg(ctx, call, 1));
 	LONG b = ParseNum(EvalArg(ctx, call, 2));
+	if (!b)
+		RaiseError(ctx, NI_ERR_PARAM, 0, (STRPTR)"The script divides by zero", NULL);
 	return FormatNumber(ctx->arena, b ? a / b : 0);
 }
 

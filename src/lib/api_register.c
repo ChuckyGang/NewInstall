@@ -12,6 +12,19 @@
 #include "index_io.h"
 #include "nisession.h"
 
+VOID NI_FreeSession(struct NISession *sess)
+{
+	ULONG i;
+	if (sess->known) {
+		for (i = 0; i < NI_KNOWN_BUCKETS; i++) {
+			struct NIKnownFile *k = sess->known[i], *next;
+			for (; k; k = next) { next = k->next; FreeMem(k, k->allocSize); }
+		}
+		FreeMem(sess->known, sizeof(struct NIKnownFile *) * NI_KNOWN_BUCKETS);
+	}
+	FreeMem(sess, sizeof(struct NISession));
+}
+
 APTR NI_BeginInstall(STRPTR pkgName, STRPTR pkgVersion, STRPTR scriptPath)
 {
 	struct NISession *sess;
@@ -53,7 +66,7 @@ BOOL NI_CommitInstall(APTR session)
 	if (ok)
 		II_Rebuild();
 
-	FreeMem(sess, sizeof(struct NISession));
+	NI_FreeSession(sess);
 	return ok;
 }
 
@@ -65,5 +78,5 @@ VOID NI_AbortInstall(APTR session)
 		return;
 
 	MI_FinishAndAbort(sess->fh, sess->pkgName);
-	FreeMem(sess, sizeof(struct NISession));
+	NI_FreeSession(sess);
 }

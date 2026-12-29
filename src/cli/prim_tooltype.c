@@ -1,18 +1,7 @@
-/* tooltype -- see eval.c's PrimTable.
+/* tooltype and iconinfo -- see eval.c's PrimTable.
  *
- * `(tooltype (dest "path") (settooltype "KEY=VALUE") (deltooltype "KEY") ...)`
- * -- any number of settooltype/deltooltype directives. Reads the icon via
- * icon.library's GetDiskObject(), snapshots the BEFORE state, builds a
- * new do_ToolTypes array (see the swap-then-restore technique documented
- * in src/lib/api_uninstall.c's RevertTooltype, which reverses this same
- * operation at uninstall time), writes it back via PutDiskObject(), and
- * records both snapshots via NI_RecordTooltypeEdit.
- *
- * Known simplification: settooltype's replacement is appended rather
- * than updated in place, so an icon's tooltype ORDER can change across a
- * `tooltype` call (values are all still correct, just not necessarily in
- * their original relative position) -- acceptable given real Workbench
- * icons don't rely on tooltype ordering for anything.
+ * An icon that was on the disk before is kept as it was (NI_SaveReplaced), so
+ * that uninstalling can put it back.
  */
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -24,8 +13,7 @@
 
 #include "eval.h"
 #include "../lib/niapi.h"
-
-#define MAX_TOOLTYPES 32
+#include "nilog.h"
 
 /* Keywords and names may be written in capitals too, (QUIET) for example. */
 static BOOL StrEqCI(STRPTR a, STRPTR b)
@@ -49,157 +37,135 @@ static ULONG ToolTypeKeyLen(STRPTR tt)
 	return n;
 }
 
-static BOOL KeyMatches(STRPTR tt, STRPTR value, ULONG valueKeyLen)
+/* Does the tooltype tt ("KEY=value", or just "KEY") have this name? */
+static BOOL KeyMatches(STRPTR tt, STRPTR key)
 {
-	ULONG ttKeyLen = ToolTypeKeyLen(tt);
-	ULONG i;
-	if (ttKeyLen != valueKeyLen)
-		return FALSE;
-	for (i = 0; i < ttKeyLen; i++) {
-		if (tt[i] != value[i])
-			return FALSE;
+	ULONG n = ToolTypeKeyLen(tt), i;
+	for (i = 0; i < n; i++) {
+		char a = (tt[i] >= 'a' && tt[i] <= 'z') ? tt[i] - 32 : tt[i];
+		char b = (key[i] >= 'a' && key[i] <= 'z') ? key[i] - 32 : key[i];
+		if (a != b) return FALSE;
 	}
-	return TRUE;
+	return !key[n];
 }
 
-static VOID AppendJoined(char *buf, ULONG *pos, ULONG bufSize, STRPTR s)
+/* "KEY=value" in the arena, the name in capitals; "KEY" if value is empty. */
+static STRPTR MakeToolType(struct Arena *arena, STRPTR key, STRPTR value)
 {
-	if (*pos > 0 && *pos < bufSize - 1)
-		buf[(*pos)++] = ';';
-	while (*s && *pos < bufSize - 1)
-		buf[(*pos)++] = *s++;
-}
-
-static STRPTR CopyToArena(struct Arena *arena, STRPTR s)
-{
-	ULONG len = 0, i;
-	char *out;
+	ULONG n = 0;
 	STRPTR p;
-	for (p = s; *p; p++) len++;
-	out = ArenaAlloc(arena, len + 1);
-	if (!out)
-		return (STRPTR)"";
-	for (i = 0; i <= len; i++)
-		out[i] = s[i];
-	return out;
+	char *out;
+	for (p = key; *p; p++) n++;
+	for (p = value; *p; p++) n++;
+	out = ArenaAlloc(arena, n + 2);
+	if (!out) return NULL;
+	for (n = 0; *key; key++) out[n++] = (*key >= 'a' && *key <= 'z') ? *key - 32 : *key;
+	if (*value) out[n++] = '=';
+	while (*value) out[n++] = *value++;
+	out[n] = '\0';
+	return (STRPTR)out;
 }
 
+static LONG Number(STRPTR s)
+{
+	LONG v = 0;
+	BOOL neg = *s == '-';
+	if (neg) s++;
+	while (*s >= '0' && *s <= '9') v = v * 10 + (*s++ - '0');
+	return neg ? -v : v;
+}
+
+/* (tooltype (dest <icon>) (settooltype <name> [<value>]) (setdefaulttool <s>)
+ * (setstack <n>) (setposition <x> <y>) (noposition)).  Without a value the
+ * tooltype is removed.  An icon that is not there is not an error. */
 STRPTR PrimTooltype(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR dest = FindKeywordArg(ctx, call, (STRPTR)"dest");
+	STRPTR defTool = FindKeywordArg(ctx, call, (STRPTR)"setdefaulttool");
+	STRPTR stack = FindKeywordArg(ctx, call, (STRPTR)"setstack");
 	struct Library *IconBase;
-	struct DiskObject *diskObj;
-	STRPTR origArray;
-	STRPTR *newArray;
-	BOOL replaced[MAX_TOOLTYPES];
-	char before[NI_MAX_TOOLTYPE], after[NI_MAX_TOOLTYPE];
-	ULONG beforePos = 0, afterPos = 0;
-	UWORD origCount = 0, newCount = 0, i, j;
-	BOOL ok;
+	struct DiskObject *icon;
+	STRPTR *old, *list, oldTool;
+	char path[NI_MAX_PATH];
+	ULONG count = 0, room = 1, i, j;
+	LONG replaced;
+	BOOL ok = FALSE;
 
-	if (!dest) {
-		ctx->lastFailed = TRUE;
+	if (!dest || ctx->done)
 		return (STRPTR)"";
-	}
-
 	IconBase = OpenLibrary((STRPTR)"icon.library", 37);
-	if (!IconBase) {
-		ctx->lastFailed = TRUE;
+	if (!IconBase)
 		return (STRPTR)"";
-	}
-
-	diskObj = GetDiskObject(dest);
-	if (!diskObj) {
-		CloseLibrary(IconBase);
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-	origArray = (STRPTR)diskObj->do_ToolTypes;
-
-	if (origArray) {
-		STRPTR *orig = (STRPTR *)origArray;
-		while (orig[origCount] && origCount < MAX_TOOLTYPES) {
-			AppendJoined(before, &beforePos, sizeof(before), orig[origCount]);
-			replaced[origCount] = FALSE;
-			origCount++;
+	/* some scripts give the name with .info */
+	for (i = 0; dest[i] && i < sizeof(path) - 6; i++) path[i] = dest[i];
+	path[i] = '\0';
+	if (i > 5) {
+		static const char ext[] = ".INFO";
+		for (j = 0; j < 5; j++) {
+			char c = path[i - 5 + j];
+			if (((c >= 'a' && c <= 'z') ? c - 32 : c) != ext[j]) break;
 		}
+		if (j == 5) path[i -= 5] = '\0';
 	}
-	before[beforePos] = '\0';
-
-	newArray = AllocMem(sizeof(STRPTR) * (MAX_TOOLTYPES + 1), MEMF_CLEAR);
-	if (!newArray) {
-		FreeDiskObject(diskObj);
+	icon = GetDiskObject((STRPTR)path);
+	if (!icon) {
 		CloseLibrary(IconBase);
-		ctx->lastFailed = TRUE;
+		NILogOnly("[tooltype] %s has no icon\n", (ULONG)dest);
 		return (STRPTR)"";
 	}
-
-	for (i = 1; i < call->nchild; i++) {
-		struct SExpr *child = call->u.children[i];
-		STRPTR kw, val;
-		ULONG keyLen;
-
-		if (child->type != SX_LIST || child->nchild < 2 || child->u.children[0]->type != SX_SYMBOL)
-			continue;
-		kw = child->u.children[0]->u.text;
-
-		if (StrEqCI(kw, (STRPTR)"settooltype")) {
-			val = Eval(ctx, child->u.children[1]);
-			keyLen = ToolTypeKeyLen(val);
-			for (j = 0; j < origCount; j++) {
-				if (!replaced[j] && KeyMatches(((STRPTR *)origArray)[j], val, keyLen))
-					replaced[j] = TRUE;
+	old = (STRPTR *)icon->do_ToolTypes;
+	while (old && old[count]) count++;
+	room += count + call->nchild;
+	list = ArenaAlloc(ctx->arena, room * sizeof(STRPTR));
+	if (list) {
+		for (i = 0; i < count; i++) list[i] = old[i];
+		for (i = 1; i < call->nchild; i++) {
+			struct SExpr *c = call->u.children[i];
+			STRPTR key, value;
+			BOOL put = FALSE;
+			if (c->type != SX_LIST || c->nchild < 2 || c->u.children[0]->type != SX_SYMBOL) continue;
+			if (StrEqCI(c->u.children[0]->u.text, (STRPTR)"setposition") && c->nchild > 2) {
+				icon->do_CurrentX = Number(Eval(ctx, c->u.children[1]));
+				icon->do_CurrentY = Number(Eval(ctx, c->u.children[2]));
 			}
-			if (newCount < MAX_TOOLTYPES)
-				newArray[newCount++] = CopyToArena(ctx->arena, val);
-		} else if (StrEqCI(kw, (STRPTR)"deltooltype")) {
-			val = Eval(ctx, child->u.children[1]);
-			keyLen = ToolTypeKeyLen(val);
-			for (j = 0; j < origCount; j++) {
-				if (!replaced[j] && KeyMatches(((STRPTR *)origArray)[j], val, keyLen))
-					replaced[j] = TRUE;
+			if (!StrEqCI(c->u.children[0]->u.text, (STRPTR)"settooltype")) continue;
+			key = Eval(ctx, c->u.children[1]);
+			value = c->nchild > 2 ? MakeToolType(ctx->arena, key, Eval(ctx, c->u.children[2])) : NULL;
+			for (j = 0; j < count; ) {
+				if (!KeyMatches(list[j], key)) { j++; continue; }
+				if (value && !put) { list[j++] = value; put = TRUE; continue; }
+				count--;
+				CopyMem(&list[j + 1], &list[j], (count - j) * sizeof(STRPTR));
 			}
+			if (value && !put) list[count++] = value;
 		}
+		list[count] = NULL;
+		if (FindFlag(call, (STRPTR)"noposition"))
+			icon->do_CurrentX = icon->do_CurrentY = NO_ICON_POSITION;
+		if (stack) icon->do_StackSize = Number(stack);
+		oldTool = (STRPTR)icon->do_DefaultTool;
+		if (defTool) icon->do_DefaultTool = defTool;
+		icon->do_ToolTypes = (STRPTR *)list;
+
+		path[sizeof(path) - 6] = '\0';
+		{
+			char file[NI_MAX_PATH];
+			for (i = 0; path[i]; i++) file[i] = path[i];
+			for (j = 0; j < 6; j++) file[i + j] = ".info"[j];
+			replaced = NI_SaveReplaced(ctx->session, (STRPTR)file);
+			ok = PutDiskObject((STRPTR)path, icon) != 0;
+			if (ok && replaced == NI_REPLACE_SAVED)
+				NI_RecordFile(ctx->session, (STRPTR)file, NIF_PRIVATE, 0, 0);
+		}
+		/* icon.library frees what it has allocated itself */
+		icon->do_ToolTypes = (STRPTR *)old;
+		icon->do_DefaultTool = oldTool;
 	}
-
-	for (j = 0; j < origCount && newCount < MAX_TOOLTYPES; j++) {
-		if (!replaced[j])
-			newArray[newCount++] = ((STRPTR *)origArray)[j];
-	}
-	newArray[newCount] = NULL;
-
-	for (i = 0; i < newCount; i++)
-		AppendJoined(after, &afterPos, sizeof(after), newArray[i]);
-	after[afterPos] = '\0';
-
-	/* Real Installer.guide: "`noposition' - reset icon position to
-	 * NOICONPOSITION." -- a copied icon otherwise keeps whatever X/Y its
-	 * SOURCE had, which can land it overlapping something else in a
-	 * differently-populated destination drawer; this tells Workbench to
-	 * auto-arrange it instead. Found unimplemented via a real script's
-	 * own `(tooltype (dest ...) (noposition))` (no actual tooltype
-	 * edit, just this). */
-	if (FindFlag(call, (STRPTR)"noposition")) {
-		diskObj->do_CurrentX = NO_ICON_POSITION;
-		diskObj->do_CurrentY = NO_ICON_POSITION;
-	}
-
-	diskObj->do_ToolTypes = (STRPTR *)newArray;
-	ok = PutDiskObject(dest, diskObj) != 0;
-	diskObj->do_ToolTypes = (STRPTR *)origArray; /* restore before Free -- see api_uninstall.c's RevertTooltype */
-
-	FreeMem(newArray, sizeof(STRPTR) * (MAX_TOOLTYPES + 1));
-	FreeDiskObject(diskObj);
+	FreeDiskObject(icon);
 	CloseLibrary(IconBase);
-
-	if (!ok) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-	ctx->lastFailed = FALSE;
-
-	NI_RecordTooltypeEdit(ctx->session, dest, before, after);
-	return dest;
+	if (!ok)
+		NILogPrintf("The icon of %s could not be changed.\n", (ULONG)dest);
+	return (STRPTR)"";
 }
 
 /* Per the real, public Installer.guide's "f_iconinfo" node (V42.12):
@@ -212,53 +178,54 @@ STRPTR PrimTooltype(struct EvalCtx *ctx, struct SExpr *call)
  * not a normal argument read. `dest` names the icon (no ".info" needed,
  * matching every other icon-path primitive in this codebase).
  *
- * Only `dest`/`getdefaulttool` implemented -- the only parameters any
- * real script in this project's corpus actually uses (MUI's own
- * `CHECKOBSOMUI` procedure, checking whether an old MUI: prefs icon's
- * default tool still points at a real "MUI:MUI" before offering to
- * delete it). `gettooltype`/`getstack`/`getposition` are also
- * documented but unneeded so far -- same honest-simplification
- * approach as this file's own tooltype/settooltype handling. */
+ * Returns the type of the icon, 0 if there is none (measured). */
+static VOID SetNamed(struct EvalCtx *ctx, struct SExpr *name, STRPTR value)
+{
+	char *copy;
+	ULONG n = 0;
+	while (value[n]) n++;
+	copy = ArenaAlloc(ctx->arena, n + 1);
+	if (!copy) return;
+	CopyMem(value, copy, n + 1);
+	EnvSet(ctx->env, Eval(ctx, name), (STRPTR)copy);
+}
+
 STRPTR PrimIconinfo(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR dest = FindKeywordArg(ctx, call, (STRPTR)"dest");
-	STRPTR defToolSym = FindKeywordArg(ctx, call, (STRPTR)"getdefaulttool");
 	struct Library *IconBase;
-	struct DiskObject *diskObj;
+	struct DiskObject *icon;
+	LONG type = 0;
+	UWORD i;
 
-	if (!dest) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-
+	if (!dest)
+		return (STRPTR)"0";
 	IconBase = OpenLibrary((STRPTR)"icon.library", 37);
-	if (!IconBase) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-
-	diskObj = GetDiskObject(dest);
-	if (!diskObj) {
-		CloseLibrary(IconBase);
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-
-	if (defToolSym) {
-		STRPTR val = diskObj->do_DefaultTool ? diskObj->do_DefaultTool : (STRPTR)"";
-		char *copy = ArenaAlloc(ctx->arena, NI_MAX_PATH);
-		if (copy) {
-			ULONG i;
-			for (i = 0; val[i] && i < NI_MAX_PATH - 1; i++)
-				copy[i] = val[i];
-			copy[i] = '\0';
-			EnvSet(ctx->env, defToolSym, (STRPTR)copy);
+	if (!IconBase)
+		return (STRPTR)"0";
+	icon = GetDiskObject(dest);
+	if (icon) {
+		type = icon->do_Type;
+		for (i = 1; i < call->nchild; i++) {
+			struct SExpr *c = call->u.children[i];
+			STRPTR word;
+			if (c->type != SX_LIST || c->nchild < 2 || c->u.children[0]->type != SX_SYMBOL) continue;
+			word = c->u.children[0]->u.text;
+			if (StrEqCI(word, (STRPTR)"getdefaulttool")) {
+				SetNamed(ctx, c->u.children[1], icon->do_DefaultTool ? (STRPTR)icon->do_DefaultTool : (STRPTR)"");
+			} else if (StrEqCI(word, (STRPTR)"getstack")) {
+				SetNamed(ctx, c->u.children[1], FormatNumber(ctx->arena, icon->do_StackSize));
+			} else if (StrEqCI(word, (STRPTR)"getposition") && c->nchild > 2) {
+				SetNamed(ctx, c->u.children[1], FormatNumber(ctx->arena, icon->do_CurrentX));
+				SetNamed(ctx, c->u.children[2], FormatNumber(ctx->arena, icon->do_CurrentY));
+			} else if (StrEqCI(word, (STRPTR)"gettooltype") && c->nchild > 2) {
+				STRPTR v = icon->do_ToolTypes ?
+					(STRPTR)FindToolType((CONST_STRPTR *)icon->do_ToolTypes, Eval(ctx, c->u.children[1])) : NULL;
+				SetNamed(ctx, c->u.children[2], v ? v : (STRPTR)"");
+			}
 		}
+		FreeDiskObject(icon);
 	}
-
-	FreeDiskObject(diskObj);
 	CloseLibrary(IconBase);
-
-	ctx->lastFailed = FALSE;
-	return dest;
+	return FormatNumber(ctx->arena, type);
 }

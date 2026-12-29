@@ -3,12 +3,16 @@
  * manifest, per docs/MANIFEST-FORMAT.md.
  */
 #include <exec/types.h>
+#include <exec/memory.h>
 #include <dos/dos.h>
+#include <proto/exec.h>
+#include <proto/dos.h>
 
 #include "niapi.h"
 #include "manifest_io.h"
 #include "nisession.h"
 #include "startup_diff.h"
+#include "filecopy.h"
 
 static VOID AppendStr(char *buf, ULONG *pos, ULONG bufSize, STRPTR s)
 {
@@ -34,7 +38,7 @@ static BOOL StrEqCI(STRPTR a, STRPTR b)
 BOOL NI_RecordDir(APTR session, STRPTR path)
 {
 	struct NISession *sess = (struct NISession *)session;
-	char line[256];
+	char line[NI_LINE_SIZE];
 	ULONG pos = 0;
 	ULONG i;
 
@@ -75,15 +79,146 @@ BOOL NI_RecordDir(APTR session, STRPTR path)
 	return MI_AppendEntry(sess->fh, line);
 }
 
+/* ---- which files came with a package --------------------------------- */
+
+static struct NIKnownFile **KnownBucket(struct NISession *sess, STRPTR path)
+{
+	ULONG hash = 0;
+	for (; *path; path++)
+		hash = hash * 31 + (ULONG)((*path >= 'a' && *path <= 'z') ? *path - 32 : *path);
+	return sess->known + hash % NI_KNOWN_BUCKETS;
+}
+
+static BOOL IsKnown(struct NISession *sess, STRPTR path)
+{
+	struct NIKnownFile *k;
+	if (!sess->known) return FALSE;
+	for (k = *KnownBucket(sess, path); k; k = k->next)
+		if (StrEqCI((STRPTR)k->path, path)) return TRUE;
+	return FALSE;
+}
+
+static VOID AddKnown(struct NISession *sess, STRPTR path)
+{
+	struct NIKnownFile *k, **bucket;
+	ULONG len = 0, i;
+	if (!sess->known)
+		sess->known = AllocMem(sizeof(struct NIKnownFile *) * NI_KNOWN_BUCKETS, MEMF_CLEAR);
+	if (!sess->known || IsKnown(sess, path)) return;
+	while (path[len]) len++;
+	k = AllocMem(sizeof(struct NIKnownFile) + len, MEMF_ANY);
+	if (!k) return;
+	k->allocSize = sizeof(struct NIKnownFile) + len;
+	for (i = 0; i <= len; i++) k->path[i] = path[i];
+	bucket = KnownBucket(sess, path);
+	k->next = *bucket;
+	*bucket = k;
+}
+
+static VOID ReadKnown(struct NISession *sess)
+{
+	APTR iter = NI_OpenPackageList();
+	STRPTR name;
+	struct NIIncompleteInfo inc;
+	struct NIFileEntry *e = AllocMem(sizeof(struct NIFileEntry), MEMF_ANY);
+	BPTR fh;
+
+	sess->knownRead = TRUE;
+	if (iter) {
+		while (e && (name = NI_NextPackageName(iter)) != NULL)
+			if ((fh = MI_OpenEntries(name)) != 0) {
+				while (MI_ReadNextEntry(fh, e))
+					if (e->Type == NI_ENTRY_FILE) AddKnown(sess, (STRPTR)e->Path);
+				Close(fh);
+			}
+		NI_ClosePackageList(iter);
+	}
+	/* and what an aborted installation left there */
+	iter = NI_OpenIncompleteList();
+	if (iter) {
+		while (e && NI_NextIncomplete(iter, &inc))
+			if (inc.Status == NI_INCOMPLETE_ABORTED && (fh = MI_OpenAbortedEntries((STRPTR)inc.Name)) != 0) {
+				while (MI_ReadNextEntry(fh, e))
+					if (e->Type == NI_ENTRY_FILE) AddKnown(sess, (STRPTR)e->Path);
+				Close(fh);
+			}
+		NI_CloseIncompleteList(iter);
+	}
+	if (e) FreeMem(e, sizeof(struct NIFileEntry));
+}
+
+static BOOL FileExists(STRPTR path)
+{
+	BPTR lock = Lock(path, ACCESS_READ);
+	if (lock) UnLock(lock);
+	return lock != 0;
+}
+
+static BOOL RecordPair(struct NISession *sess, STRPTR type, STRPTR path, STRPTR from)
+{
+	char line[NI_LINE_SIZE];
+	ULONG pos = 0;
+	AppendStr(line, &pos, sizeof(line), (STRPTR)"TYPE=");
+	AppendStr(line, &pos, sizeof(line), type);
+	AppendStr(line, &pos, sizeof(line), (STRPTR)" PATH=\"");
+	AppendStr(line, &pos, sizeof(line), path);
+	AppendStr(line, &pos, sizeof(line), (STRPTR)"\" FROM=\"");
+	AppendStr(line, &pos, sizeof(line), from);
+	AppendStr(line, &pos, sizeof(line), (STRPTR)"\"");
+	line[pos] = '\0';
+	return MI_AppendEntry(sess->fh, line);
+}
+
+BOOL NI_RecordRename(APTR session, STRPTR oldPath, STRPTR newPath)
+{
+	struct NISession *sess = (struct NISession *)session;
+	if (!sess || !oldPath || !newPath)
+		return FALSE;
+	/* whoever overwrites it later has to know whose it is */
+	if (IsKnown(sess, oldPath)) AddKnown(sess, newPath);
+	return RecordPair(sess, (STRPTR)"RENAME", newPath, oldPath);
+}
+
+LONG NI_SaveReplaced(APTR session, STRPTR path)
+{
+	struct NISession *sess = (struct NISession *)session;
+	char backup[64], num[12];
+	ULONG pos;
+	BPTR dir;
+
+	if (!sess || !path || !FileExists(path))
+		return NI_REPLACE_NONE;
+	if (!sess->knownRead) ReadKnown(sess);
+	if (IsKnown(sess, path))
+		return NI_REPLACE_NONE;
+
+	dir = CreateDir((STRPTR)NI_BACKUP_DIR);
+	if (dir) UnLock(dir);
+	do {
+		pos = 0;
+		AppendStr(backup, &pos, sizeof(backup), (STRPTR)NI_BACKUP_DIR "/");
+		MI_FormatDec(++sess->backupNumber, num);
+		AppendStr(backup, &pos, sizeof(backup), num);
+		backup[pos] = '\0';
+	} while (FileExists((STRPTR)backup));
+	if (!FC_CopyFile(path, (STRPTR)backup))
+		return NI_REPLACE_FAILED;
+	if (!RecordPair(sess, (STRPTR)"REPLACED", path, (STRPTR)backup))
+		return NI_REPLACE_FAILED;
+	AddKnown(sess, path);           /* from now on it is ours */
+	return NI_REPLACE_SAVED;
+}
+
 BOOL NI_RecordFile(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG checksum)
 {
 	struct NISession *sess = (struct NISession *)session;
-	char line[256];
+	char line[NI_LINE_SIZE];
 	char num[12];
 	ULONG pos = 0;
 
 	if (!sess || !path)
 		return FALSE;
+	AddKnown(sess, path);
 
 	AppendStr(line, &pos, sizeof(line), (STRPTR)"TYPE=FILE PATH=\"");
 	AppendStr(line, &pos, sizeof(line), path);
@@ -113,7 +248,7 @@ VOID NI_MarkIncompleteTracking(APTR session, STRPTR reason)
 BOOL NI_RecordAssign(APTR session, STRPTR name, STRPTR path)
 {
 	struct NISession *sess = (struct NISession *)session;
-	char line[256];
+	char line[NI_LINE_SIZE];
 	ULONG pos = 0;
 
 	if (!sess || !name || !path)
@@ -132,7 +267,7 @@ BOOL NI_RecordAssign(APTR session, STRPTR name, STRPTR path)
 BOOL NI_RecordTooltypeEdit(APTR session, STRPTR iconPath, STRPTR beforeTags, STRPTR afterTags)
 {
 	struct NISession *sess = (struct NISession *)session;
-	char line[600];
+	char line[NI_LINE_SIZE];
 	ULONG pos = 0;
 
 	if (!sess || !iconPath)
@@ -154,7 +289,7 @@ LONG NI_RecordStartupDiff(APTR session, STRPTR marker, STRPTR blockText)
 {
 	struct NISession *sess = (struct NISession *)session;
 	LONG diffId;
-	char line[256];
+	char line[NI_LINE_SIZE];
 	char num[12];
 	ULONG pos = 0;
 

@@ -16,20 +16,14 @@ struct EvalCtx {
 	BOOL done;    /* TRUE once complete/exit/abort has run */
 	BOOL success; /* meaningful once done == TRUE: commit vs abort the session */
 
-	/* Simplified trap/onerror support (Phase 3) -- NOT a full port of
-	 * real Installer's trap/onerror semantics (which are deep enough
-	 * that getting them byte-perfect from memory without a spec to
-	 * check against risked doing more harm than good; this is an
-	 * honest, from-scratch, documented-as-such interpretation). Any
-	 * primitive that can genuinely fail (copyfiles/copylib/makedir/
-	 * rename/delete/textfile) sets lastFailed TRUE on failure and FALSE
-	 * on success at its own start. PrimTrap evaluates its body, and if
-	 * lastFailed comes back TRUE, clears it (swallowing the failure at
-	 * that scope) and evaluates onErrorExpr if PrimOnerror has set one. */
-	BOOL lastFailed;
-	struct SExpr *onErrorExpr; /* NULL if no (onerror ...) has run yet */
+	/* Errors, see RaiseError().  An error sets done, so that everything stops;
+	 * inside (trap ...) it also sets error, and PrimTrap goes on from there.
+	 * Without a trap, and after an abort, failed is set: runscript.c then runs
+	 * the (onerror ...) statements and ends the installation. */
+	LONG error;        /* NI_ERR_*, only while a trap is being left */
+	BOOL failed;
+	struct SExpr *onError; /* the last (onerror ...) statement, or NULL */
 	UWORD trapDepth;   /* > 0 while evaluating a (trap ...) body */
-	BOOL  copyNoFail;  /* current copyfiles/copylib carries (nofail)/(optional "nofail") */
 
 	/* User-defined procedures (found via real-world corpus survey to be
 	 * heavily used -- "procedure"/named-call is a real, documented
@@ -123,6 +117,11 @@ STRPTR Eval(struct EvalCtx *ctx, struct SExpr *expr);
  * FALSE. */
 BOOL IsTruthy(STRPTR s);
 
+/* The values of the arguments from the first one on, put together: a text of
+ * any length.  Flags in brackets, (all) or (quiet), and (help ...) are left
+ * out; "" if there is nothing. */
+STRPTR JoinArgs(struct EvalCtx *ctx, struct SExpr *call, UWORD first);
+
 /* Looks up a `(keyword value)` sublist among call's arguments (skipping
  * index 0, the primitive name itself), evaluates and returns its value.
  * Returns NULL if keyword isn't present -- distinct from "" (present but
@@ -141,6 +140,15 @@ BOOL ConfirmWanted(struct EvalCtx *ctx, struct SExpr *call);
 
 /* Shows the startup screens; FALSE if the user aborted (ctx->done is set). */
 BOOL StartupScreens(struct EvalCtx *ctx, STRPTR welcome);
+
+/* What (trap ...) returns, see the guide.  Installer 43.3 traps all of them,
+ * whatever the flags of the statement say. */
+#define NI_ERR_SCRIPT 3
+#define NI_ERR_DOS    4
+#define NI_ERR_PARAM  5
+/* An error that ends the installation, unless it is trapped.  dosErr is an
+ * IoErr() code for NI_ERR_DOS, which also goes to @ioerr. */
+VOID RaiseError(struct EvalCtx *ctx, LONG type, LONG dosErr, STRPTR text, STRPTR name);
 
 /* TRUE (and logged) if this call must not change anything now. */
 BOOL Pretending(struct EvalCtx *ctx, struct SExpr *call);

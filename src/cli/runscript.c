@@ -396,15 +396,15 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		ArenaFree(&arena);
 		goto closeLib;
 	}
-	EnvInit(env);
+	EnvInit(env, &arena);
 	ctx.env = env;
 	ctx.arena = &arena;
 	ctx.done = FALSE;
 	ctx.success = FALSE;
-	ctx.lastFailed = FALSE;
-	ctx.onErrorExpr = NULL;
+	ctx.error = 0;
+	ctx.failed = FALSE;
+	ctx.onError = NULL;
 	ctx.trapDepth = 0;
-	ctx.copyNoFail = FALSE;
 	ctx.nprocs = 0;
 	ctx.lastAskDirResult = NULL;
 	ctx.notedNoSubfolderDest = NULL;
@@ -572,18 +572,22 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 
 	if (!ctx.done)
 		NILogPrintf("Installing %s...\n", (ULONG)(STRPTR)pkgName);
-	for (i = 0; i < count && !ctx.done; i++) {
+	for (i = 0; i < count && !ctx.done; i++)
 		Eval(&ctx, program[i]);
-		if (ctx.lastFailed) {
-			/* A failure not already caught by an explicit (trap ...)
-			 * still runs the (onerror ...) handler, if one has been
-			 * set -- matches how real scripts commonly use onerror as
-			 * a blanket handler without wrapping every statement in
-			 * trap. */
-			ctx.lastFailed = FALSE;
-			if (ctx.onErrorExpr)
-				Eval(&ctx, ctx.onErrorExpr);
-		}
+	/* The clean-up statements of the script.  They cannot save it: whatever
+	 * they do, the installation has failed. */
+	if (ctx.failed && ctx.onError) {
+		struct SExpr *h = ctx.onError;
+		BOOL touched = ctx.touched;     /* a clean-up is nothing to take back */
+		UWORD k;
+		ctx.onError = NULL;
+		ctx.done = FALSE;
+		ctx.trapDepth = 0;
+		for (k = 1; k < h->nchild && !ctx.done; k++)
+			Eval(&ctx, h->u.children[k]);
+		ctx.touched = touched;
+		ctx.done = TRUE;
+		ctx.success = FALSE;
 	}
 
 	/* Per the guide's "cs_exit" node: exit's own message strings "are

@@ -15,6 +15,7 @@
 #include "manifest_io.h"
 #include "index_io.h"
 #include "startup_diff.h"
+#include "filecopy.h"
 #include "nisession.h"
 
 /* One recorded item, as small as it can be: a package may have any number of
@@ -23,8 +24,8 @@ struct Item {
 	struct Item *next;
 	ULONG allocSize;
 	ULONG type, flags, size, checksum;
-	STRPTR path, name, before;
-	char text[3];
+	STRPTR path, name, before, from;
+	char text[4];
 };
 
 #define REVERT_TOOLTYPE_BUF_SIZE 128
@@ -329,6 +330,29 @@ static BOOL DeleteDrawer(STRPTR path)
 	return TRUE;
 }
 
+static BOOL IsIcon(STRPTR path)
+{
+	static const char ext[] = ".INFO";
+	ULONG n = 0, i;
+	while (path[n]) n++;
+	if (n < 5) return FALSE;
+	for (i = 0; i < 5; i++) {
+		char c = path[n - 5 + i];
+		if (((c >= 'a' && c <= 'z') ? c - 32 : c) != ext[i]) return FALSE;
+	}
+	return TRUE;
+}
+
+/* Our own file may be protected; that is meant for others. */
+static BOOL DeleteOurs(STRPTR path)
+{
+	LONG err;
+	if (DeleteFile(path)) return TRUE;
+	err = IoErr();
+	if (err != ERROR_DELETE_PROTECTED && err != ERROR_WRITE_PROTECTED) return FALSE;
+	return SetProtection(path, 0) && DeleteFile(path);
+}
+
 static VOID FreeItems(struct Item *it)
 {
 	struct Item *nx;
@@ -343,24 +367,25 @@ static BOOL ReadItems(BPTR fh, struct Item **list)
 	struct NIFileEntry e;
 	*list = NULL;
 	while (MI_ReadNextEntry(fh, &e)) {
-		STRPTR from[3], p;
+		STRPTR from[4], p;
 		struct Item *it;
 		ULONG size = sizeof(struct Item), i;
 		char *out;
 
-		from[0] = (STRPTR)e.Path; from[1] = (STRPTR)e.Name; from[2] = (STRPTR)e.Before;
-		for (i = 0; i < 3; i++) for (p = from[i]; *p; p++) size++;
+		from[0] = (STRPTR)e.Path; from[1] = (STRPTR)e.Name; from[2] = (STRPTR)e.Before; from[3] = (STRPTR)e.From;
+		for (i = 0; i < 4; i++) for (p = from[i]; *p; p++) size++;
 		it = AllocMem(size, MEMF_ANY);
 		if (!it) { FreeItems(*list); *list = NULL; return FALSE; }
 		it->allocSize = size;
 		it->type = e.Type; it->flags = e.Flags;
 		it->size = e.Size; it->checksum = e.Checksum;
 		out = it->text;
-		for (i = 0; i < 3; i++) {
+		for (i = 0; i < 4; i++) {
 			STRPTR start = (STRPTR)out;
 			for (p = from[i]; *p; ) *out++ = *p++;
 			*out++ = '\0';
-			if (i == 0) it->path = start; else if (i == 1) it->name = start; else it->before = start;
+			if (i == 0) it->path = start; else if (i == 1) it->name = start;
+			else if (i == 2) it->before = start; else it->from = start;
 		}
 		it->next = *list;
 		*list = it;
@@ -403,7 +428,9 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 				 * a config file). Computed even under NIUF_DRYRUN so a
 				 * PRETEND run's report is an accurate preview. */
 				BOOL mismatch = FALSE;
-				if (!(flags & NIUF_FORCE) && !(e->checksum == 0 && e->size == 0)) {
+				/* Workbench writes an icon again when its position is
+				 * snapshotted: that is no reason to keep it. */
+				if (!(flags & NIUF_FORCE) && !(e->checksum == 0 && e->size == 0) && !IsIcon(e->path)) {
 					BOOL sumOk;
 					ULONG onDisk = ComputeChecksum(e->path, &sumOk);
 					mismatch = sumOk && (onDisk != e->checksum);
@@ -412,7 +439,7 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 					modified++;
 				} else if (flags & (NIUF_DRYRUN | NIUF_KEEPFILES)) {
 					removed++;
-				} else if (DeleteFile(e->path)) {
+				} else if (DeleteOurs(e->path)) {
 					removed++;
 				} else if (!PathExists(e->path)) {
 					/* Already gone: the script itself renamed or
@@ -443,6 +470,19 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 				errors++;
 			}
 			break;
+
+		case NI_ENTRY_RENAME:
+		case NI_ENTRY_REPLACED: {
+			/* Put back what was there under this name before, unless
+			 * something is there still, or again. */
+			BOOL rename = e->type == NI_ENTRY_RENAME;
+			STRPTR now = rename ? e->path : e->from, was = rename ? e->from : e->path;
+			if ((flags & (NIUF_DRYRUN | NIUF_KEEPFILES)) || PathExists(was) || !PathExists(now))
+				break;
+			if (!(rename ? Rename(now, was) != 0 : FC_MoveFile(now, was)))
+				errors++;
+			break;
+		}
 
 		case NI_ENTRY_TOOLTYPE:
 			if (flags & NIUF_DRYRUN) {
@@ -597,7 +637,7 @@ VOID NI_RollbackAbortedInstall(APTR session)
 
 	RollbackPartialByName(sess->pkgName);
 
-	FreeMem(sess, sizeof(struct NISession));
+	NI_FreeSession(sess);
 }
 
 /* Same rollback, but for an ORPHANED .manifest.partial with no live

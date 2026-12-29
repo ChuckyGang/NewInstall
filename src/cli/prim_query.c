@@ -52,20 +52,7 @@ static LONG ParseNum(STRPTR s)
  * case. */
 STRPTR PrimCat(struct EvalCtx *ctx, struct SExpr *call)
 {
-	char *buf = ArenaAlloc(ctx->arena, 2048);
-	ULONG pos = 0;
-	UWORD i;
-
-	if (!buf)
-		return (STRPTR)"";
-
-	for (i = 1; i < call->nchild; i++) {
-		STRPTR s = Eval(ctx, call->u.children[i]);
-		while (*s && pos < 2047)
-			buf[pos++] = *s++;
-	}
-	buf[pos] = '\0';
-	return buf;
+	return JoinArgs(ctx, call, 1);
 }
 
 /* Per the real, public Installer.guide's "f_strlen" node: "(strlen
@@ -209,7 +196,7 @@ STRPTR PrimPathonly(struct EvalCtx *ctx, struct SExpr *call)
 	if (!lastSep)
 		return (STRPTR)"";
 
-	len = (ULONG)(lastSep - path) + 1; /* include the separator itself */
+	len = (ULONG)(lastSep - path) + (*lastSep == ':' ? 1 : 0);   /* "SYS:" but "SYS:a" */
 	buf = ArenaAlloc(ctx->arena, len + 1);
 	if (!buf)
 		return (STRPTR)"";
@@ -316,7 +303,7 @@ STRPTR PrimGetsize(struct EvalCtx *ctx, struct SExpr *call)
 
 	lock = Lock(path, ACCESS_READ);
 	if (!lock)
-		return (STRPTR)"0";
+		return (STRPTR)"-1";
 
 	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
 	if (!fib) {
@@ -338,12 +325,16 @@ STRPTR PrimGetdiskspace(struct EvalCtx *ctx, struct SExpr *call)
 	struct InfoData *id;
 	STRPTR result;
 	LONG freeBytes;
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR saved = me->pr_WindowPtr;
 
 	if (call->nchild < 2)
 		return (STRPTR)"0";
 	path = Eval(ctx, call->u.children[1]);
 
+	me->pr_WindowPtr = (APTR)-1L;   /* no "Please insert volume" */
 	lock = Lock(path, ACCESS_READ);
+	me->pr_WindowPtr = saved;
 	if (!lock)
 		return (STRPTR)"0";
 
@@ -361,37 +352,33 @@ STRPTR PrimGetdiskspace(struct EvalCtx *ctx, struct SExpr *call)
 	return result;
 }
 
+/* The sum of all longwords, the last one filled up with zeros (measured). */
 STRPTR PrimGetsum(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR path;
 	BPTR fh;
 	UBYTE *buf;
-	LONG n;
-	ULONG sum = 0;
+	LONG n = 0, i;
+	ULONG sum = 0, at = 0;
 
 	if (call->nchild < 2)
-		return (STRPTR)"";
+		return (STRPTR)"0";
 	path = Eval(ctx, call->u.children[1]);
 
 	fh = Open(path, MODE_OLDFILE);
-	if (!fh)
-		return (STRPTR)"";
-
+	if (!fh) {
+		RaiseError(ctx, NI_ERR_DOS, IoErr(), (STRPTR)"Can't read", path);
+		return (STRPTR)"0";
+	}
 	buf = AllocMem(4096, MEMF_ANY);
-	if (!buf) {
-		Close(fh);
-		return (STRPTR)"";
+	if (buf) {
+		while ((n = Read(fh, buf, 4096)) > 0)
+			for (i = 0; i < n; i++, at++)
+				sum += (ULONG)buf[i] << (24 - 8 * (at & 3));
+		FreeMem(buf, 4096);
 	}
-
-	while ((n = Read(fh, buf, 4096)) > 0) {
-		LONG i;
-		for (i = 0; i < n; i++)
-			sum = ((sum << 1) | (sum >> 31)) ^ buf[i]; /* same rotating checksum as prim_fs.c's CopyFileReal */
-	}
-
-	FreeMem(buf, 4096);
 	Close(fh);
-	return FormatHex8(ctx->arena, sum);
+	return FormatNumber(ctx->arena, (LONG)sum);
 }
 
 /* Per the real, public Installer.guide's "f_getversion" node:
@@ -475,6 +462,7 @@ STRPTR PrimGetassign(struct EvalCtx *ctx, struct SExpr *call)
 	ULONG flags = LDF_ASSIGNS;
 	struct DosList *dl;
 	char *buf = (STRPTR)"";
+	BOOL found = FALSE;
 
 	if (call->nchild < 2)
 		return (STRPTR)"";
@@ -499,7 +487,8 @@ STRPTR PrimGetassign(struct EvalCtx *ctx, struct SExpr *call)
 	dl = LockDosList(flags | LDF_READ);
 	{
 		struct DosList *entry = FindDosEntry(dl, name, flags);
-		if (entry && entry->dol_Lock) {
+		found = entry && entry->dol_Type == DLT_DEVICE && entry->dol_misc.dol_handler.dol_Startup > 64;
+		if (entry && !found && entry->dol_Lock) {
 			char *tmp = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 			if (tmp && NameFromLock(entry->dol_Lock, (STRPTR)tmp, NI_MAX_PATH))
 				buf = tmp;
@@ -507,37 +496,72 @@ STRPTR PrimGetassign(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	UnLockDosList(flags | LDF_READ);
 
+	/* a device: the volume in it */
+	if (!*buf && (flags & LDF_DEVICES) && found) {
+		struct Process *me = (struct Process *)FindTask(NULL);
+		APTR saved = me->pr_WindowPtr;
+		char dev[NI_MAX_NAME + 1];
+		ULONG n = 0;
+		BPTR lock;
+		while (*name && *name != ':' && n < NI_MAX_NAME - 1) dev[n++] = *name++;
+		dev[n++] = ':';
+		dev[n] = '\0';
+		me->pr_WindowPtr = (APTR)-1L;
+		lock = Lock((STRPTR)dev, ACCESS_READ);
+		me->pr_WindowPtr = saved;
+		if (lock) {
+			char *tmp = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+			if (tmp && NameFromLock(lock, (STRPTR)tmp, NI_MAX_PATH)) buf = tmp;
+			UnLock(lock);
+		}
+	}
 	return (STRPTR)buf;
 }
 
+/* (makeassign <name> [<path>] (safe)) -- without a path it is removed. */
 STRPTR PrimMakeassign(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR name, path;
+	char *name = ArenaAlloc(ctx->arena, NI_MAX_NAME);
+	STRPTR s, path = NULL;
+	APTR saved;
+	struct Process *me = (struct Process *)FindTask(NULL);
 	BPTR lock;
+	ULONG n = 0;
+	LONG err = 0;
 
-	if (call->nchild < 3) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
+	if (call->nchild < 2 || !name)
+		return (STRPTR)"0";
+	/* "ENV" is right, "ENV:" is a common mistake */
+	for (s = Eval(ctx, call->u.children[1]); *s && *s != ':' && n < NI_MAX_NAME - 1; ) name[n++] = *s++;
+	name[n] = '\0';
+	if (call->nchild > 2) {
+		struct SExpr *c = call->u.children[2];
+		if (!(c->type == SX_LIST && c->nchild == 1 && c->u.children[0]->type == SX_SYMBOL &&
+		      StrEqCI(c->u.children[0]->u.text, (STRPTR)"safe")))
+			path = Eval(ctx, c);
 	}
-	name = Eval(ctx, call->u.children[1]);
-	path = Eval(ctx, call->u.children[2]);
-
+	if (ctx->done)
+		return (STRPTR)"0";
+	if (!path) {
+		AssignLock((STRPTR)name, 0);
+		return (STRPTR)"-1";
+	}
+	saved = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1L;
 	lock = Lock(path, ACCESS_READ);
 	if (!lock) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
+		err = IoErr();
+	} else if (!AssignLock((STRPTR)name, lock)) {   /* else the lock is not ours any more */
+		err = IoErr();
+		UnLock(lock);
 	}
-
-	if (!AssignLock(name, lock)) {
-		UnLock(lock); /* AssignLock failing means it did NOT take ownership of the lock */
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
+	me->pr_WindowPtr = saved;
+	if (err) {
+		RaiseError(ctx, NI_ERR_DOS, err, (STRPTR)"Can't make an assign to", path);
+		return path;
 	}
-	/* AssignLock succeeding means it now owns the lock; we must not UnLock it. */
-
-	ctx->lastFailed = FALSE;
-	NI_RecordAssign(ctx->session, name, path);
-	return name;
+	NI_RecordAssign(ctx->session, (STRPTR)name, path);
+	return (STRPTR)"-1";
 }
 
 /* Real Installer.guide's "f_getenv" node: "(getenv <name>) Returns the
@@ -588,8 +612,7 @@ STRPTR PrimGetenv(struct EvalCtx *ctx, struct SExpr *call)
  * ...) Returns the value of the Nth item." Confirmed 0-indexed against
  * AmiSSL's own real-world usage: `(select #detectedSystem "os3" "os4"
  * "mos" ...)` where #detectedSystem is set to 0 for the first choice
- * ("os3"). Out-of-range n returns "" (not documented, but matches this
- * codebase's existing graceful-degradation style for lookups). */
+ * ("os3"). A number without an item is a script error (measured). */
 STRPTR PrimSelect(struct EvalCtx *ctx, struct SExpr *call)
 {
 	LONG n;
@@ -598,12 +621,11 @@ STRPTR PrimSelect(struct EvalCtx *ctx, struct SExpr *call)
 	if (call->nchild < 2)
 		return (STRPTR)"";
 	n = ParseNum(Eval(ctx, call->u.children[1]));
-	if (n < 0)
+	if (n < 0 || n + 2 >= (LONG)call->nchild) {
+		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"The script selects an item that does not exist", NULL);
 		return (STRPTR)"";
-
+	}
 	idx = 2 + (UWORD)n;
-	if (idx >= call->nchild)
-		return (STRPTR)"";
 	return Eval(ctx, call->u.children[idx]);
 }
 
@@ -611,8 +633,8 @@ STRPTR PrimSelect(struct EvalCtx *ctx, struct SExpr *call)
  * [<checkvalue>]) Returns information about the Amiga that the
  * Installer is running on." NOT a persistent key/value store (a
  * plausible misreading of the name) -- a pure hardware-info query.
- * "vblank"/"chiprev" need graphics.library (GfxBase->VBlank is the raw
- * 50/60 rate; ChipRevBits0's AA/HR bits distinguish AGA/ECS/plain
+ * "vblank" is SysBase->VBlankFrequency; "chiprev" needs graphics.library
+ * (ChipRevBits0's AA/HR bits distinguish AGA/ECS/plain
  * Agnus -- see graphics/gfxbase.h), opened and closed locally like
  * every other one-shot library use in this file. "cpu"/"fpu" come from
  * SysBase->AttnFlags (no library needed). Unrecognized <feature>
@@ -650,7 +672,7 @@ STRPTR PrimDatabase(struct EvalCtx *ctx, struct SExpr *call)
 		struct GfxBase *gb = (struct GfxBase *)OpenLibrary((STRPTR)"graphics.library", 0);
 		if (gb) {
 			if (StrEqCI(feature, (STRPTR)"vblank")) {
-				result = FormatNumber(ctx->arena, gb->VBlank);
+				result = FormatNumber(ctx->arena, SysBase->VBlankFrequency);
 			} else {
 				UBYTE rev = gb->ChipRevBits0;
 				if (rev & (GFXF_AA_ALICE | GFXF_AA_LISA))

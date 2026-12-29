@@ -52,6 +52,12 @@ void CmdInfo(STRPTR pkgName)
 			case NI_ENTRY_STARTUP:
 				NILogPrintf("  STARTUP marker=%s diffid=%ld\n", (ULONG)(STRPTR)entry.Name, (LONG)entry.Size);
 				break;
+			case NI_ENTRY_RENAME:
+				NILogPrintf("  RENAME %s -> %s\n", (ULONG)(STRPTR)entry.From, (ULONG)(STRPTR)entry.Path);
+				break;
+			case NI_ENTRY_REPLACED:
+				NILogPrintf("  REPLACED %s (the old one is kept as %s)\n", (ULONG)(STRPTR)entry.Path, (ULONG)(STRPTR)entry.From);
+				break;
 			default:
 				break;
 			}

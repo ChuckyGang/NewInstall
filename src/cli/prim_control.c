@@ -6,11 +6,7 @@
  * `exit` for "stop early but keep what's done" and `complete` for "done
  * successfully", which land in the same place here.
  *
- * trap/onerror here are a simplified, honestly-documented, from-scratch
- * interpretation, not a byte-perfect port of real Installer's semantics
- * (which are deep enough that guessing them from memory without a spec
- * to check against risked doing more harm than good -- see EvalCtx's
- * lastFailed/onErrorExpr fields in eval.h for exactly what's modeled).
+ * trap and onerror behave as measured with Installer 43.3, see RaiseError().
  *
  * while/until/foreach accept any number of body statements (see
  * EvalSequence below) -- found the hard way, via a test script whose
@@ -117,28 +113,11 @@ static BOOL StrEqCI(STRPTR a, STRPTR b)
  * Eval()'d and concatenated. */
 STRPTR PrimExit(struct EvalCtx *ctx, struct SExpr *call)
 {
-	char *buf = ArenaAlloc(ctx->arena, 1024);
-	ULONG pos = 0;
-	UWORD i;
-	BOOL any = FALSE;
+	STRPTR text = JoinArgs(ctx, call, 1);
 
-	if (buf) {
-		for (i = 1; i < call->nchild; i++) {
-			struct SExpr *child = call->u.children[i];
-			STRPTR s;
-			if (child->type == SX_LIST && child->nchild == 1 &&
-			    child->u.children[0]->type == SX_SYMBOL &&
-			    StrEqCI(child->u.children[0]->u.text, (STRPTR)"quiet"))
-				continue; /* the (quiet) flag itself, not message text */
-			s = Eval(ctx, child);
-			while (*s && pos < 1023)
-				buf[pos++] = *s++;
-			any = TRUE;
-		}
-		buf[pos] = '\0';
-	}
-
-	ctx->exitMessage = (buf && any) ? (STRPTR)buf : NULL;
+	if (ctx->done)
+		return (STRPTR)"";
+	ctx->exitMessage = *text ? text : NULL;
 	ctx->exitQuiet = FindFlag(call, (STRPTR)"quiet");
 
 	ctx->done = TRUE;
@@ -154,25 +133,14 @@ STRPTR PrimExit(struct EvalCtx *ctx, struct SExpr *call)
  * "download and unpack..." ...)`, which showed only its first line. */
 STRPTR PrimAbort(struct EvalCtx *ctx, struct SExpr *call)
 {
-	char *buf = ArenaAlloc(ctx->arena, 2048);
-	ULONG pos = 0;
-	UWORD i;
-	STRPTR msg;
+	STRPTR text = JoinArgs(ctx, call, 1);
 
-	for (i = 1; buf && i < call->nchild; i++) {
-		STRPTR s = Eval(ctx, call->u.children[i]);
-		while (*s && pos < 2047)
-			buf[pos++] = *s++;
-	}
-	if (buf)
-		buf[pos] = '\0';
-	msg = (buf && pos) ? (STRPTR)buf : (STRPTR)"aborted";
-
-	NILogPrintf("Install aborted: %s\n", (ULONG)msg);
-	if (buf && pos)
-		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", msg);
-	ctx->done = TRUE;
-	ctx->success = FALSE;
+	if (ctx->done)
+		return (STRPTR)"";
+	NILogPrintf("Install aborted: %s\n", (ULONG)(STRPTR)(*text ? text : (STRPTR)"aborted"));
+	if (*text)
+		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", text);
+	AbortByUser(ctx);
 	return (STRPTR)"";
 }
 
@@ -201,44 +169,22 @@ STRPTR PrimAbort(struct EvalCtx *ctx, struct SExpr *call)
  * `(quiet)`. */
 STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 {
-	char *buf = ArenaAlloc(ctx->arena, 2048);
-	ULONG pos = 0;
-	UWORD i;
-	STRPTR msg;
+	STRPTR msg = JoinArgs(ctx, call, 1);
 	struct Library *IntuitionBase;
-	BOOL all = FALSE;
+	BOOL all = FindFlag(call, (STRPTR)"all");
 
-	for (i = 1; buf && i < call->nchild; i++) {
-		struct SExpr *child = call->u.children[i];
-		STRPTR s;
-		if (child->type == SX_LIST && child->nchild == 1 &&
-		    child->u.children[0]->type == SX_SYMBOL &&
-		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"all")) {
-			all = TRUE;
-			continue; /* the (all) flag itself, not message text */
-		}
-		if (child->type == SX_LIST && child->nchild >= 1 &&
-		    child->u.children[0]->type == SX_SYMBOL &&
-		    StrEqCI(child->u.children[0]->u.text, (STRPTR)"help"))
-			continue; /* goes behind the Help button */
-		s = Eval(ctx, child);
-		while (*s && pos < 2047)
-			buf[pos++] = *s++;
-	}
-	if (buf)
-		buf[pos] = '\0';
-	msg = buf ? (STRPTR)buf : (STRPTR)"";
-
+	if (ctx->done)
+		return (STRPTR)"";
 	if (!all && EnvGet(ctx->env, (STRPTR)"@user-level")[0] == '0') {
 		NILogPrintf("%s\n", (ULONG)msg);
-		return msg;
+		return (STRPTR)"";
 	}
 
 	if (UI_IsOpen()) {
 		NILogPrintf("%s\n", (ULONG)msg);
 		if (UI_Message(msg, FindKeywordArg(ctx, call, (STRPTR)"help")) == UI_ABORT)
 			AbortByUser(ctx);
-		return msg;
+		return (STRPTR)"";
 	}
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
@@ -270,7 +216,7 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 		}
 	}
 
-	return msg;
+	return (STRPTR)"";
 }
 
 /* Real Installer has no `#`/`$` sigil for variable names at all --
@@ -329,7 +275,7 @@ STRPTR PrimSymbolset(struct EvalCtx *ctx, struct SExpr *call)
  * the (new) current level. */
 STRPTR PrimUser(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR arg;
+	STRPTR arg, before = FormatNumber(ctx->arena, EnvGet(ctx->env, (STRPTR)"@user-level")[0] - '0');
 	LONG level = -1;
 
 	if (call->nchild < 2)
@@ -349,7 +295,7 @@ STRPTR PrimUser(struct EvalCtx *ctx, struct SExpr *call)
 
 	if (level >= 0)
 		EnvSet(ctx->env, (STRPTR)"@user-level", FormatNumber(ctx->arena, level));
-	return EnvGet(ctx->env, (STRPTR)"@user-level");
+	return before;                          /* so that a script can go back */
 }
 
 /* Installer V44 (OS3.5/3.9-era) cosmetic primitives -- showmedia/
@@ -453,82 +399,103 @@ STRPTR PrimUntil(struct EvalCtx *ctx, struct SExpr *call)
  * the whole `Libs` directory (copied via `P_COPYDIR`, hence `foreach`)
  * never did -- muimaster.library and friends were never copied at all.
  *
- * Fixed to match the real spec: evaluate the drawer expression, build
- * "drawer/pattern" for MatchFirst/MatchNext (AmigaDOS's own ExAll-style
- * anchor-path scan already understands a full path+pattern), and set
- * the FIXED @each-name/@each-type variables (from ap_Info, the
- * FileInfoBlock MatchFirst/MatchNext fills in) every iteration. */
+ * Measured with Installer 43.3: first the files, then the drawers, both in
+ * alphabetical order.  All names are read before the first statement runs,
+ * as that may well change the drawer. */
+struct EachName {
+	struct EachName *next;
+	LONG type;
+	char name[108];
+};
+
+static BOOL ComesBefore(struct EachName *a, struct EachName *b)
+{
+	STRPTR p = (STRPTR)a->name, q = (STRPTR)b->name;
+	if ((a->type > 0) != (b->type > 0)) return a->type < 0;
+	for (;; p++, q++) {
+		UBYTE x = (*p >= 'a' && *p <= 'z') ? *p - 32 : *p;
+		UBYTE y = (*q >= 'a' && *q <= 'z') ? *q - 32 : *q;
+		if (x != y) return x < y;
+		if (!x) return FALSE;
+	}
+}
+
 STRPTR PrimForeach(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR drawer, pattern, p;
-	struct AnchorPath *ap;
+	STRPTR drawer, pattern;
+	struct FileInfoBlock *fib;
+	struct EachName *list = NULL, *e, **at;
+	char *pat = ArenaAlloc(ctx->arena, 512);
+	BPTR lock;
 	LONG err;
-	ULONG guard = 0;
-	char patBuf[NI_MAX_PATH];
-	ULONG pos;
+	UWORD i;
 
-	if (call->nchild < 4)
+	if (call->nchild < 4 || !pat)
 		return (STRPTR)"";
-
 	drawer = Eval(ctx, call->u.children[1]);
 	pattern = Eval(ctx, call->u.children[2]);
-
-	pos = 0;
-	for (p = drawer; *p && pos < sizeof(patBuf) - 1; pos++) patBuf[pos] = *p++;
-	if (pos > 0 && patBuf[pos - 1] != '/' && patBuf[pos - 1] != ':' && pos < sizeof(patBuf) - 1)
-		patBuf[pos++] = '/';
-	for (p = pattern; *p && pos < sizeof(patBuf) - 1; pos++) patBuf[pos] = *p++;
-	patBuf[pos] = '\0';
-
-	ap = AllocMem(sizeof(struct AnchorPath) + NI_MAX_PATH, MEMF_CLEAR);
-	if (!ap)
+	if (ctx->done || ParsePatternNoCase(pattern, (UBYTE *)pat, 512) < 0)
 		return (STRPTR)"";
-	ap->ap_Strlen = NI_MAX_PATH; /* reserve space in ap_Buf for the full matched path */
 
-	err = MatchFirst((STRPTR)patBuf, ap);
+	fib = AllocDosObject(DOS_FIB, NULL);
+	if (!fib)
+		return (STRPTR)"";
+	lock = Lock(drawer, ACCESS_READ);
+	err = lock ? 0 : IoErr();
+	if (lock) {
+		if (Examine(lock, fib))
+			while (ExNext(lock, fib)) {
+				if (!MatchPatternNoCase((STRPTR)pat, (STRPTR)fib->fib_FileName)) continue;
+				e = ArenaAlloc(ctx->arena, sizeof(struct EachName));
+				if (!e) break;
+				e->type = fib->fib_DirEntryType;
+				for (i = 0; i < 107 && fib->fib_FileName[i]; i++) e->name[i] = fib->fib_FileName[i];
+				e->name[i] = '\0';
+				for (at = &list; *at && !ComesBefore(e, *at); at = &(*at)->next) ;
+				e->next = *at;
+				*at = e;
+			}
+		UnLock(lock);
+	}
+	FreeDosObject(DOS_FIB, fib);
+	if (err)
+		RaiseError(ctx, NI_ERR_DOS, err, (STRPTR)"Can't read the drawer", drawer);
+
 	ctx->foreachDepth++;
-	while (err == 0 && !ctx->done) {
-		EnvSet(ctx->env, (STRPTR)"@each-name", (STRPTR)ap->ap_Info.fib_FileName);
-		EnvSet(ctx->env, (STRPTR)"@each-type", FormatNumber(ctx->arena, ap->ap_Info.fib_DirEntryType));
+	for (e = list; e && !ctx->done; e = e->next) {
+		EnvSet(ctx->env, (STRPTR)"@each-name", (STRPTR)e->name);
+		EnvSet(ctx->env, (STRPTR)"@each-type", FormatNumber(ctx->arena, e->type));
 		EvalSequence(ctx, call, 3);
-		if (++guard > MAX_LOOP_ITERATIONS) {
-			NILogPrintf("foreach: exceeded %ld iterations, stopping\n", (LONG)MAX_LOOP_ITERATIONS);
-			break;
-		}
-		err = MatchNext(ap);
 	}
 	ctx->foreachDepth--;
-	MatchEnd(ap);
-	FreeMem(ap, sizeof(struct AnchorPath) + NI_MAX_PATH);
-
 	return (STRPTR)"";
 }
 
 STRPTR PrimOnerror(struct EvalCtx *ctx, struct SExpr *call)
 {
-	if (call->nchild < 2)
-		return (STRPTR)"";
-	ctx->onErrorExpr = call->u.children[1]; /* stored unevaluated, run later by PrimTrap on failure */
+	ctx->onError = call->nchild > 1 ? call : NULL;   /* runscript.c runs it */
 	return (STRPTR)"";
 }
 
+/* (trap <flags> <statements>) -- the rest of the statements is skipped when
+ * one of them fails.  Returns the kind of error, 0 if there was none.  An
+ * (exit) or (abort) inside, or the user's own abort, is not held up. */
 STRPTR PrimTrap(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR result;
+	LONG type;
 
 	if (call->nchild < 2)
-		return (STRPTR)"";
-
-	ctx->lastFailed = FALSE;
+		return (STRPTR)"0";
+	Eval(ctx, call->u.children[1]);
 	ctx->trapDepth++;
-	result = Eval(ctx, call->u.children[1]);
+	EvalSequence(ctx, call, 2);
 	ctx->trapDepth--;
-	if (ctx->lastFailed) {
-		ctx->lastFailed = FALSE; /* swallow the failure at this scope */
-		if (ctx->onErrorExpr)
-			Eval(ctx, ctx->onErrorExpr);
+	type = ctx->error;
+	if (type) {
+		ctx->error = 0;
+		ctx->done = FALSE;
 	}
-	return result;
+	return FormatNumber(ctx->arena, type);
 }
 
 /* (welcome <string> ...) -- per the guide's "s_welcome" node: the startup
@@ -537,19 +504,9 @@ STRPTR PrimTrap(struct EvalCtx *ctx, struct SExpr *call)
  * has nothing left to show. */
 STRPTR PrimWelcome(struct EvalCtx *ctx, struct SExpr *call)
 {
-	char *buf = ArenaAlloc(ctx->arena, 2048);
-	ULONG pos = 0;
-	UWORD i;
+	STRPTR buf = JoinArgs(ctx, call, 1);
 
-	if (!buf)
-		return (STRPTR)"";
-	for (i = 1; i < call->nchild; i++) {
-		STRPTR s = Eval(ctx, call->u.children[i]);
-		while (*s && pos < 2047)
-			buf[pos++] = *s++;
-	}
-	buf[pos] = '\0';
-	if (pos) {
+	if (*buf) {
 		NILogPrintf("%s\n", (ULONG)buf);
 		Flush(Output());
 	}
@@ -562,22 +519,12 @@ STRPTR PrimWelcome(struct EvalCtx *ctx, struct SExpr *call)
 
 STRPTR PrimWorking(struct EvalCtx *ctx, struct SExpr *call)
 {
-	char *buf = ArenaAlloc(ctx->arena, 1024);
-	ULONG pos = 0;
-	UWORD i;
+	STRPTR buf = JoinArgs(ctx, call, 1);
 
-	if (!buf)
-		return (STRPTR)"";
-	for (i = 1; i < call->nchild; i++) {
-		STRPTR s = Eval(ctx, call->u.children[i]);
-		while (*s && pos < 1023)
-			buf[pos++] = *s++;
-	}
-	buf[pos] = '\0';
 	NILogPrintf("Working: %s\n", (ULONG)buf);
 	Flush(Output());
 	UI_Working((STRPTR)buf);
-	return (STRPTR)buf;
+	return (STRPTR)"";
 }
 
 /* Per the real, public Installer.guide's "ds_debug" node: "(debug

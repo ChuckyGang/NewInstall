@@ -16,6 +16,10 @@
 #define NI_ARCHIVE_DIR  NI_ROOT_PATH "/archive"
 #define NI_INDEX_DIR    NI_ROOT_PATH "/index"
 #define NI_STARTUP_DIR  NI_ROOT_PATH "/startup"
+/* The longest line in a record: two paths and some words. */
+#define NI_LINE_SIZE    (2 * NI_MAX_PATH + 100)
+/* What was on the disk before a package replaced it.  Made when needed. */
+#define NI_BACKUP_DIR   NI_ROOT_PATH "/backup"
 #define NI_INDEX_FILE   NI_INDEX_DIR "/files.idx"
 
 /* Creates NI_ROOT_PATH and its four subdirectories if missing; a no-op

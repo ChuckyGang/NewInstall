@@ -6,7 +6,7 @@
 (message (- 10 3))             ; expect 7
 (message (* 2 3 4))            ; expect 24 (variadic)
 (message (/ 20 4))             ; expect 5
-(message (/ 5 0))              ; expect 0 (guarded divide-by-zero)
+(message (trap 31 (/ 5 0)))    ; expect 5
 
 (if (= 5 5) (message "eq-ok") (message "eq-FAIL"))
 (if (<> 5 6) (message "ne-ok") (message "ne-FAIL"))

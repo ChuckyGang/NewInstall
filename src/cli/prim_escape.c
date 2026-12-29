@@ -22,6 +22,12 @@
 #include "../lib/niapi.h"
 #include "nilog.h"
 
+static BOOL StrEqCI(STRPTR a, STRPTR b)
+{
+	for (; *a && ((*a >= 'A' && *a <= 'Z') ? *a + 32 : *a) == ((*b >= 'A' && *b <= 'Z') ? *b + 32 : *b); a++, b++) ;
+	return *a == *b;
+}
+
 /* Per the real, public Installer.guide's "s_run"/"s_execute" nodes:
  * both "return... the primary result of the program/script directly"
  * -- i.e. the child's actual numeric return code, which real scripts
@@ -101,26 +107,46 @@ static STRPTR RunCommandLine(struct EvalCtx *ctx, STRPTR cmd, BOOL useExecuteDir
 		UnLock(dirLock);
 	}
 
-	ctx->lastFailed = (rc != 0);
 	return FormatNumber(ctx->arena, rc);
 }
 
+/* All arguments with a space between them (measured); start may be "". */
+static STRPTR JoinArguments(struct EvalCtx *ctx, struct SExpr *call, STRPTR start)
+{
+	char *out = ArenaAlloc(ctx->arena, 1024);
+	ULONG pos = 0;
+	UWORD i;
+	if (!out) return NULL;
+	while (*start) out[pos++] = *start++;
+	for (i = 1; i < call->nchild; i++) {
+		struct SExpr *c = call->u.children[i];
+		STRPTR s;
+		/* (prompt ...) and the like are not part of the command */
+		if (c->type == SX_LIST && c->nchild > 0 && c->u.children[0]->type == SX_SYMBOL) {
+			static STRPTR words[] = { (STRPTR)"prompt", (STRPTR)"help", (STRPTR)"confirm", (STRPTR)"safe", NULL };
+			UWORD k;
+			for (k = 0; words[k] && !StrEqCI(words[k], c->u.children[0]->u.text); k++) ;
+			if (words[k]) continue;
+		}
+		s = Eval(ctx, c);
+		if (pos && out[pos - 1] != ' ' && pos < 1023) out[pos++] = ' ';
+		while (*s && pos < 1023) out[pos++] = *s++;
+	}
+	out[pos] = '\0';
+	return ctx->done ? NULL : (STRPTR)out;
+}
+
+/* A script needs no s bit: it is started with the Execute command. */
 STRPTR PrimExecute(struct EvalCtx *ctx, struct SExpr *call)
 {
-	if (call->nchild < 2) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]), TRUE);
+	STRPTR cmd = call->nchild > 1 ? JoinArguments(ctx, call, (STRPTR)"Execute ") : NULL;
+	return cmd ? RunCommandLine(ctx, cmd, TRUE) : (STRPTR)"";
 }
 
 STRPTR PrimRun(struct EvalCtx *ctx, struct SExpr *call)
 {
-	if (call->nchild < 2) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-	return RunCommandLine(ctx, Eval(ctx, call->u.children[1]), TRUE);
+	STRPTR cmd = call->nchild > 1 ? JoinArguments(ctx, call, (STRPTR)"") : NULL;
+	return cmd ? RunCommandLine(ctx, cmd, TRUE) : (STRPTR)"";
 }
 
 STRPTR PrimRexx(struct EvalCtx *ctx, struct SExpr *call)
@@ -131,7 +157,6 @@ STRPTR PrimRexx(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR p;
 
 	if (call->nchild < 2) {
-		ctx->lastFailed = TRUE;
 		return (STRPTR)"";
 	}
 	script = Eval(ctx, call->u.children[1]);

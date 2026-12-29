@@ -1,5 +1,6 @@
 #include <exec/types.h>
 
+#include "arena.h"
 #include "env.h"
 
 char NI_Unset[1] = { 0 };
@@ -22,55 +23,76 @@ static BOOL StrEq(STRPTR a, STRPTR b)
 	return *a == *b;
 }
 
-static VOID StrCpyBounded(char *dst, STRPTR src, ULONG dstSize)
+static struct NIEnvEntry **Bucket(struct NIEnv *env, STRPTR name)
 {
-	ULONG i = 0;
-	while (src[i] && i < dstSize - 1) {
-		dst[i] = src[i];
-		i++;
-	}
-	dst[i] = '\0';
+	ULONG hash = 0;
+	for (; *name; name++)
+		hash = hash * 31 + (ULONG)((*name >= 'A' && *name <= 'Z') ? *name + 32 : *name);
+	return env->table + hash % NI_ENV_BUCKETS;
 }
 
-VOID EnvInit(struct NIEnv *env)
+static struct NIEnvEntry *Find(struct NIEnv *env, STRPTR name)
 {
-	env->count = 0;
+	struct NIEnvEntry *e;
+	for (e = *Bucket(env, name); e && !StrEq((STRPTR)e->name, name); e = e->next) ;
+	return e;
+}
+
+static ULONG Copy(char *dst, STRPTR src)
+{
+	ULONG n = 0;
+	while ((dst[n] = src[n]) != '\0') n++;
+	return n;
+}
+
+VOID EnvInit(struct NIEnv *env, struct Arena *arena)
+{
+	ULONG i;
+	for (i = 0; i < NI_ENV_BUCKETS; i++) env->table[i] = NULL;
+	env->arena = arena;
 }
 
 VOID EnvSet(struct NIEnv *env, STRPTR name, STRPTR value)
 {
-	ULONG i;
-	for (i = 0; i < env->count; i++) {
-		if (StrEq(env->entries[i].name, name)) {
-			StrCpyBounded(env->entries[i].value, value, NI_ENV_VALUE_MAX);
-			env->entries[i].unset = value == (STRPTR)NI_Unset;
+	struct NIEnvEntry *e = Find(env, name), **bucket;
+	ULONG len = 0;
+
+	if (!e) {
+		if (value == (STRPTR)NI_Unset) return;
+		while (name[len]) len++;
+		e = ArenaAlloc(env->arena, sizeof(struct NIEnvEntry) + len);
+		if (!e) return;
+		Copy(e->name, name);
+		e->room = 0;
+		bucket = Bucket(env, name);
+		e->next = *bucket;
+		*bucket = e;
+	}
+	for (len = 0; value[len]; len++) ;
+	if (len >= e->room) {
+		/* The old text stays in the arena, as somebody may still be
+		 * reading it; twice the size keeps that waste small. */
+		ULONG room = e->room ? 2 * (len + 1) : len + 1;
+		STRPTR text = ArenaAlloc(env->arena, room);
+		if (!text) {
+			if (!e->room) { e->value = (STRPTR)NI_Unset; e->unset = TRUE; }
 			return;
 		}
+		e->value = text;
+		e->room = room;
 	}
-	if (env->count >= NI_ENV_MAX || value == (STRPTR)NI_Unset)
-		return;
-	StrCpyBounded(env->entries[env->count].name, name, NI_ENV_NAME_MAX);
-	StrCpyBounded(env->entries[env->count].value, value, NI_ENV_VALUE_MAX);
-	env->entries[env->count].unset = FALSE;
-	env->count++;
+	Copy(e->value, value);
+	e->unset = value == (STRPTR)NI_Unset;
 }
 
 STRPTR EnvGet(struct NIEnv *env, STRPTR name)
 {
-	ULONG i;
-	for (i = 0; i < env->count; i++) {
-		if (StrEq(env->entries[i].name, name))
-			return env->entries[i].unset ? (STRPTR)NI_Unset : (STRPTR)env->entries[i].value;
-	}
-	return (STRPTR)NI_Unset;
+	struct NIEnvEntry *e = Find(env, name);
+	return e && !e->unset ? e->value : (STRPTR)NI_Unset;
 }
 
 BOOL EnvHas(struct NIEnv *env, STRPTR name)
 {
-	ULONG i;
-	for (i = 0; i < env->count; i++) {
-		if (StrEq(env->entries[i].name, name))
-			return !env->entries[i].unset;
-	}
-	return FALSE;
+	struct NIEnvEntry *e = Find(env, name);
+	return e && !e->unset;
 }

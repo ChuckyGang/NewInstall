@@ -27,6 +27,8 @@
 #define NI_ENTRY_ASSIGN   2
 #define NI_ENTRY_TOOLTYPE 3
 #define NI_ENTRY_STARTUP  4
+#define NI_ENTRY_RENAME   5  /* From was renamed to Path; undone by renaming it back */
+#define NI_ENTRY_REPLACED 6  /* Path was there already; From is the copy kept of it */
 
 #define NI_MAX_NAME 64
 /* 256, not the previous 108: 108 is fib_FileName's SINGLE-COMPONENT
@@ -62,6 +64,7 @@ struct NIFileEntry {
 	ULONG Size;              /* TYPE=STARTUP: reused as the startupdiff DIFFID instead */
 	ULONG Checksum;
 	char  Before[NI_MAX_TOOLTYPE]; /* TYPE=TOOLTYPE: tooltypes before, ";"-joined. Unused otherwise. */
+	char  From[NI_MAX_PATH]; /* TYPE=RENAME: the old name. TYPE=REPLACED: where the old file is kept. */
 	char  After[NI_MAX_TOOLTYPE];  /* TYPE=TOOLTYPE: tooltypes after, ";"-joined. Unused otherwise. */
 };
 
@@ -102,6 +105,19 @@ BOOL NI_RecordDir(APTR session, STRPTR path);
 
 /* (session, path, flags(NIF_*), size, checksum) -> success. */
 BOOL NI_RecordFile(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG checksum);
+
+/* (session, oldPath, newPath) -> success.  A file or drawer was renamed. */
+BOOL NI_RecordRename(APTR session, STRPTR oldPath, STRPTR newPath);
+
+/* (session, path) -> NI_REPLACE_*.  To be called BEFORE an existing file is
+ * overwritten.  A file that was on the disk before any recorded installation
+ * is copied to NI_BACKUP_DIR and recorded, so that uninstalling can put it
+ * back.  After NI_REPLACE_FAILED the new file must not be recorded: it would
+ * be deleted some day without anything to put in its place. */
+#define NI_REPLACE_NONE   0  /* not there, or it came with a package */
+#define NI_REPLACE_SAVED  1
+#define NI_REPLACE_FAILED 2
+LONG NI_SaveReplaced(APTR session, STRPTR path);
 
 /* (session, name, path) -> success. */
 BOOL NI_RecordAssign(APTR session, STRPTR name, STRPTR path);

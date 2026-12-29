@@ -3,63 +3,29 @@
 
 #include <exec/types.h>
 
-/* Script-local variable environment: a small growable array of
- * {name,value} pairs (a few dozen vars per script at most -- linear
- * lookup is fine, no need for a hash table). Every value is a plain
- * string, matching this interpreter's "everything is a string" value
- * model (see eval.h). */
-
-/* 256, not the previous 64: "generous enough that no real script
- * should hit it" was wrong -- a real, heavily-localized MUI install
- * script uses 60+ distinct variable names from its English locale
- * block alone (30+ #-prefixed message strings) plus setup globals and
- * procedure params, silently exceeding 64. EnvSet() drops anything past
- * the cap with no error at all, so a script's `(set cd_name "Demos")`
- * call past that point does nothing -- later reads of `cd_name` then
- * fall back to Eval()'s bareword-symbol behavior (an unset symbol
- * self-evaluates to its own literal text), so `(P_PREPARE cd_name)`
- * silently became `(P_PREPARE "cd_name")` instead. Confirmed live via a
- * diagnostic log showing exactly `exists("cd_name")=0` (the LITERAL
- * variable name, not "Demos") for all six "other drawers" -- explaining
- * why Demos/Icons/Presets/Rexx/Goodies/Patterns were all silently
- * skipped (Demos never asked, no Demos drawer created) while
- * MUI/Libs/Locale/Images/Docs (passed as literal strings directly, not
- * through this indirection) worked fine.
- *
- * struct NIEnv is now arena-allocated (see runscript.c), not a C-stack
- * local -- deliberately, since a 256-entry table here is 256 x (64+2048)
- * = ~528KB, which would otherwise multiply this project's own recent
- * stack-overflow bug (see parser.c) right back in.
- *
- * NI_ENV_VALUE_MAX bumped 256 -> 2048 (matching PrimCat's own earlier
- * fix, see prim_query.c): found live via a real ToolManager install --
- * its `#text_welcome` var is a `(cat ...)` of 6 pieces, ~293 bytes, and
- * EnvSet's StrCpyBounded silently truncated it to 256 with no error,
- * cutting the popup off mid-word ("You have cho[osen...]"). Same
- * silent-truncation shape as the NI_ENV_MAX fix above, just the
- * per-VALUE cap instead of the variable-COUNT cap -- any script's own
- * multi-paragraph message/help text stored in a variable (not passed
- * straight through `cat` into a primitive argument) was at risk. */
-#define NI_ENV_MAX 256
-#define NI_ENV_NAME_MAX 64
-#define NI_ENV_VALUE_MAX 2048
+/* The variables of a script.  Every value is a text (see eval.h) of any
+ * length, and there may be any number of them: a localized MUI script has
+ * more than a hundred. */
+struct Arena;
 
 struct NIEnvEntry {
-	char name[NI_ENV_NAME_MAX];
-	char value[NI_ENV_VALUE_MAX];
-	BOOL unset;     /* was given the value of an unset variable */
+	struct NIEnvEntry *next;
+	STRPTR value;
+	ULONG  room;    /* for the value */
+	BOOL   unset;   /* was given the value of an unset variable */
+	char   name[1];
 };
+
+#define NI_ENV_BUCKETS 64
 
 struct NIEnv {
-	struct NIEnvEntry entries[NI_ENV_MAX];
-	ULONG count;
+	struct NIEnvEntry *table[NI_ENV_BUCKETS];
+	struct Arena *arena;
 };
 
-VOID EnvInit(struct NIEnv *env);
+VOID EnvInit(struct NIEnv *env, struct Arena *arena);
 
-/* Creates the variable if it doesn't exist yet, otherwise overwrites it.
- * Silently does nothing if NI_ENV_MAX is already full (generous enough
- * that no real script should hit it). */
+/* Creates the variable if it doesn't exist yet, otherwise overwrites it. */
 VOID EnvSet(struct NIEnv *env, STRPTR name, STRPTR value);
 
 /* The value of a variable that was never set: reads as "", but is told

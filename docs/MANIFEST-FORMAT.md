@@ -55,6 +55,8 @@ ENTRY TYPE=FILE PATH="LIBS:hello.library" SHARED=YES VERSION=3 SIZE=4096 CHECKSU
 ENTRY TYPE=ASSIGN NAME=HELLOAPP PATH="SYS:HelloApp"
 ENTRY TYPE=TOOLTYPE PATH="SYS:HelloApp.info" BEFORE="X=1" AFTER="X=1;Y=2"
 ENTRY TYPE=STARTUP MARKER=HelloApp DIFFID=1
+ENTRY TYPE=RENAME PATH="C:Foo.old" FROM="C:Foo"
+ENTRY TYPE=REPLACED PATH="S:Foo.prefs" FROM="S:NewInstall/backup/1"
 END
 ```
 
@@ -73,6 +75,17 @@ Header fields:
   `execute`/`run`/`rexx`).
 - `NOTES` — free text, accumulates escape-hatch command lines (Phase 3) and
   any other diagnostic text; empty in the common case.
+
+Undoing what was there before:
+
+- `RENAME`: the script renamed `FROM` to `PATH`. Uninstalling renames it back,
+  unless there is something called `FROM` again.
+- `REPLACED`: `PATH` was on the disk before any recorded installation, and was
+  overwritten. The old file is kept as `FROM` and is put back after the new one
+  has been deleted.
+
+When a package is installed again, entries that only the old record has are
+kept, in front of the new ones.
 
 Entry types (`ENTRY TYPE=...`):
 - `DIR PATH="..."` — a directory made by this installation, or one that

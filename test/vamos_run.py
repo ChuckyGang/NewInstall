@@ -283,6 +283,55 @@ def main():
         if os.path.exists(os.path.join(libs, "both.library")): errs.append("the last owner did not delete the library")
         results.append(("big package, names with spaces, shared file", errs, [], out))
 
+    # trap, onerror, delete, rename, textfile; and uninstalling puts back what
+    # was on the disk before, also after installing a second time
+    if True:
+        d = os.path.join(SYS, "eng"); os.makedirs(os.path.join(d, "dir", "sub"), exist_ok=True)
+        w = os.path.join(SYS, "EngOut"); os.makedirs(w, exist_ok=True)
+        put = lambda p, t: open(p, "w").write(t)
+        put(os.path.join(d, "a"), "new"); put(os.path.join(d, "dir", "one"), "1")
+        put(os.path.join(d, "dir", "two"), "2"); put(os.path.join(d, "dir", "sub", "three"), "3")
+        before = {"a": "old a", "conf": "old conf", "was": "old was"}
+        for n, t in before.items(): put(os.path.join(w, n), t)
+        put(os.path.join(d, "Install"),
+            '(set log "")\n(procedure OUT (set log (cat log "[" t "]")))\n'
+            '(set t (trap 4 (copyfiles (source "nix") (dest "SYS:EngOut")) (set log "not skipped")))(OUT)\n'
+            '(set t (trap 1 (set log (cat log "x"))))(OUT)\n'
+            '(set t (trap 4 (trap 4 (makedir "SYS:EngOut/a")) (set log (cat log "y"))))(OUT)\n'
+            '(copyfiles (source "a") (dest "SYS:EngOut"))\n'
+            '(textfile (dest "SYS:EngOut/conf") (append "one" 2) (include "a") (append "end"))\n'
+            '(set t (rename "SYS:EngOut/was" "SYS:EngOut/was.old"))(OUT)\n'
+            '(set t (rename "SYS:EngOut/nix" "SYS:EngOut/x"))(OUT)\n'
+            '(copyfiles (source "dir") (dest "SYS:EngOut/c") (choices "one" "sub"))\n'
+            '(copyfiles (source "dir") (dest "SYS:EngOut/d") (all))\n'
+            '(delete "SYS:EngOut/d" (all))\n(delete "SYS:EngOut/c/o#?")\n'
+            '(foreach "dir" "#?" (set log (cat log @each-name ";")))\n'
+            '(set log (cat log ("%s-%03ld-%lx-%4s|" "s" 7 255 "ab")))\n'
+            '(textfile (dest "SYS:EngOut/log") (append log))\n(exit (quiet))\n')
+        errs = []
+        get = lambda n: open(os.path.join(w, n)).read() if os.path.exists(os.path.join(w, n)) else None
+        for turn in ("first", "second"):
+            rc, out = run(["sys:eng/Install"])
+            want = "[4]x[0]y[0][-1][0]one;two;sub;s-007-FF-  ab|" if turn == "first" else None
+            if want and get("log") != want: errs.append("results: " + repr(get("log")))
+            if get("a") != "new" or get("conf") != "one2newend": errs.append(turn + ": files not written")
+            if get("c/sub/three") != "3" or get("c/one") or get("d/one"): errs.append(turn + ": choices or delete")
+        rc, out = run(["UNINSTALL", "eng"])
+        if not any("Errors: 0" in l for l in out): errs.append("UNINSTALL: " + " | ".join(out[-4:]))
+        now = {n: get(n) for n in os.listdir(w) if os.path.isfile(os.path.join(w, n))}
+        if now != before: errs.append("not as before: " + repr(now))
+        if os.path.isdir(os.path.join(w, "c")): errs.append("drawer c left behind")
+        # an error that is not trapped: onerror, and everything is taken back
+        put(os.path.join(d, "Fail"),
+            '(onerror (textfile (dest "SYS:onerr") (append "1")) (run "C:NoSuch >NIL:"))\n'
+            '(copyfiles (source "a") (dest "SYS:EngOut"))\n(copyfiles (source "nix") (dest "SYS:EngOut"))\n'
+            '(textfile (dest "SYS:wenton") (append "1"))\n')
+        rc, out = run(["sys:eng/Fail"])
+        if os.path.exists(os.path.join(SYS, "wenton")): errs.append("went on after an error")
+        if not any("rolled back" in l or "kept what" in l for l in out): errs.append("Fail: " + " | ".join(out[-4:]))
+        if any("rolled back" in l for l in out) and get("a") != "old a": errs.append("the old file is not back")
+        results.append(("errors, and putting back what was there", errs, [], out))
+
     # arguments: `?' and wrong ones show the usage and do nothing
     if True:
         errs = []

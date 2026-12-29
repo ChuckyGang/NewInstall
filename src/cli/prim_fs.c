@@ -8,20 +8,9 @@
  *
  * Known simplifications (revisit in later phases as real Aminet scripts
  * demand it):
- *   - rename/textfile's destination must still be an exact file path,
- *     not a directory. copyfiles/copylib now DO implement the real
- *     directory-dest behavior (see ResolveDestPath below) -- found
- *     necessary via a real script's `(copylib (source "libs/x.library")
- *     (dest "libs:"))`, which previously tried (and failed) to create a
- *     file literally named "libs:".
- *   - copylib now DOES implement real Installer's version-aware skip
- *     (only overwrites if the source's version is higher than the
- *     already-installed destination's) -- see GetFileVersionFromDisk.
- *   - delete doesn't try to retroactively remove a matching ENTRY this
- *     same session already recorded earlier -- it's meant for clearing
- *     out old/conflicting files this package didn't install, which have
- *     nothing to "own" for uninstall purposes, so nothing is recorded.
  *   - No in-string $var interpolation (see lexer.c's top comment).
+ *   - What delete removes is not kept, so uninstalling cannot bring it back.
+ *     A file that is overwritten is (NI_SaveReplaced).
  */
 #include <exec/types.h>
 #include <exec/memory.h>
@@ -38,6 +27,7 @@
 #include "hunkscan.h"
 #include "../lib/niapi.h"
 #include "../lib/manifest_io.h"
+#include "../lib/filecopy.h"
 #include "nilog.h"
 #include "ui.h"
 
@@ -300,32 +290,84 @@ static BPTR CreateDirNoReq(STRPTR path)
 	return lock;
 }
 
-/* errOut: the real AmigaDOS error code (IoErr()) from whichever step
- * failed -- read IMMEDIATELY after the failing call, before any other
- * DOS operation can reset it. Added because "copyfiles failed: A -> B"
- * alone gave no way to tell WHY (protected file? disk full? object in
- * use?) -- found needed via a real AmiSSL re-install run reporting
- * "lots of copy failed" with no further clue, on a destination already
- * populated by an earlier run of the same script. */
-static LONG lastCopyErr;
+/* (optional ...), (delopts ...) and (noposition) of the current statement.
+ * The words may be written with or without quotes. */
+#define OPT_NOFAIL     1
+#define OPT_OKNODELETE 2
+#define OPT_FORCE      4
+#define OPT_ASKUSER    8
+#define OPT_NOPOSITION 16
 
-static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksumOut, LONG *errOut)
+static ULONG ReadOptions(struct EvalCtx *ctx, struct SExpr *call)
+{
+	static STRPTR words[] = { (STRPTR)"nofail", (STRPTR)"oknodelete", (STRPTR)"force", (STRPTR)"askuser" };
+	ULONG opts = FindFlag(call, (STRPTR)"nofail") ? OPT_NOFAIL : 0;
+	UWORD pass, i, j, k;
+
+	for (pass = 0; pass < 2; pass++)
+		for (i = 1; i < call->nchild; i++) {
+			struct SExpr *c = call->u.children[i];
+			if (c->type != SX_LIST || c->nchild < 1 || c->u.children[0]->type != SX_SYMBOL ||
+			    !StrEqCI(c->u.children[0]->u.text, pass ? (STRPTR)"delopts" : (STRPTR)"optional"))
+				continue;
+			for (j = 1; j < c->nchild; j++) {
+				struct SExpr *w = c->u.children[j];
+				STRPTR t = w->type == SX_SYMBOL ? w->u.text : Eval(ctx, w);
+				for (k = 0; k < 4; k++)
+					if (StrEqCI(t, words[k])) {
+						if (pass) opts &= ~(1UL << k); else opts |= 1UL << k;
+					}
+			}
+		}
+	if (FindFlag(call, (STRPTR)"noposition")) opts |= OPT_NOPOSITION;
+	return opts;
+}
+
+static BOOL IsProtectedErr(LONG err)
+{
+	return err == ERROR_DELETE_PROTECTED || err == ERROR_WRITE_PROTECTED;
+}
+
+/* path is protected: may it be replaced or deleted all the same? */
+static BOOL MayUnprotect(struct EvalCtx *ctx, ULONG opts, STRPTR path, STRPTR question)
+{
+	if ((opts & OPT_ASKUSER) && UI_IsOpen() && EnvGet(ctx->env, (STRPTR)"@user-level")[0] != '0') {
+		char text[NI_MAX_PATH + 80];
+		ULONG n = 0;
+		STRPTR p;
+		BOOL yes;
+		text[n++] = '"';
+		for (p = path; *p && n < NI_MAX_PATH; ) text[n++] = *p++;
+		for (p = (STRPTR)"\" is protected.\n\n"; *p; ) text[n++] = *p++;
+		for (p = question; *p && n < sizeof(text) - 1; ) text[n++] = *p++;
+		text[n] = '\0';
+		yes = UI_YesNo((STRPTR)"Please note...", (STRPTR)text);
+		NILogOnly("[protected] %s -> %s\n", (ULONG)path, (ULONG)(STRPTR)(yes ? "Yes" : "No"));
+		return yes;
+	}
+	return (opts & OPT_FORCE) != 0;
+}
+
+/* Copies one file as Installer 43.3 does: contents, protection bits (without
+ * the archive bit), comment and date.  Returns 0 or the DOS error.  *record is
+ * FALSE if the new file must not be recorded, see NI_SaveReplaced(). */
+static LONG CopyFileReal(struct EvalCtx *ctx, STRPTR src, STRPTR dst, ULONG opts,
+	ULONG *sizeOut, ULONG *checksumOut, BOOL *record)
 {
 	BPTR in, out;
 	UBYTE *buf;
-	LONG n;
+	LONG n, err = 0;
 	ULONG total = 0, sum = 0;
-	BOOL ok = TRUE;
 	APTR savedWindowPtr;
 
-	*errOut = 0;
+	*record = TRUE;
 	SuppressVolumeRequests(&savedWindowPtr);
 
 	in = Open(src, MODE_OLDFILE);
 	if (!in) {
-		lastCopyErr = *errOut = IoErr();
+		err = IoErr();
 		RestoreVolumeRequests(savedWindowPtr);
-		return FALSE;
+		return err ? err : ERROR_OBJECT_NOT_FOUND;
 	}
 	if (UI_IsOpen()) {
 		char drawer[NI_MAX_PATH];
@@ -338,56 +380,64 @@ static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksum
 		UI_CopyFile(FilePart(src), (STRPTR)drawer, n > 0 ? (ULONG)n : 0);
 	}
 
+	if (NI_SaveReplaced(ctx->session, dst) == NI_REPLACE_FAILED) {
+		NILogPrintf("No copy could be kept of the old %s: it stays when this is uninstalled.\n", (ULONG)dst);
+		*record = FALSE;
+	}
 	out = Open(dst, MODE_NEWFILE);
+	if (!out && IsProtectedErr(err = IoErr()) &&
+	    MayUnprotect(ctx, opts, dst, (STRPTR)"Replace it?") && SetProtection(dst, 0))
+		out = Open(dst, MODE_NEWFILE);
 	if (!out) {
-		lastCopyErr = *errOut = IoErr();
+		if (!err) err = IoErr();
 		Close(in);
 		RestoreVolumeRequests(savedWindowPtr);
-		return FALSE;
+		return err ? err : ERROR_OBJECT_NOT_FOUND;
 	}
+	err = 0;
 
 	buf = AllocMem(COPY_BUF_SIZE, MEMF_ANY);
 	if (!buf) {
 		Close(in);
 		Close(out);
 		RestoreVolumeRequests(savedWindowPtr);
-		return FALSE;
+		return ERROR_NO_FREE_STORE;
 	}
 
 	while ((n = Read(in, buf, COPY_BUF_SIZE)) > 0) {
 		LONG i;
+		/* (noposition): the X and Y in an icon become NO_ICON_POSITION */
+		if (total == 0 && (opts & OPT_NOPOSITION) && n >= 78 && buf[0] == 0xE3 && buf[1] == 0x10)
+			for (i = 58; i < 66; i++) buf[i] = (i & 3) == 2 ? 0x80 : 0;
 		if (Write(out, buf, n) != n) {
-			*errOut = IoErr();
-			ok = FALSE;
+			err = IoErr();
 			break;
 		}
 		total += (ULONG)n;
 		for (i = 0; i < n; i++)
 			sum = ((sum << 1) | (sum >> 31)) ^ buf[i]; /* simple rotating checksum, not a real CRC */
 		if (!UI_CopyTick((ULONG)n)) {
-			*errOut = ERROR_BREAK;
-			ok = FALSE;
+			err = ERROR_BREAK;
 			break;
 		}
 	}
 	if (n < 0) {
-		*errOut = IoErr();
-		ok = FALSE;
+		err = IoErr();
+		if (!err) err = ERROR_SEEK_ERROR;
 	}
 
 	FreeMem(buf, COPY_BUF_SIZE);
 	Close(in);
-	Close(out);
-	if (*errOut == ERROR_BREAK)
+	if (!Close(out) && !err) err = IoErr();
+	if (err)
 		DeleteFile(dst);           /* half a file, and not on record */
+	else
+		FC_CopyAttributes(src, dst, FALSE);
 	RestoreVolumeRequests(savedWindowPtr);
-	lastCopyErr = *errOut;
 
-	if (ok) {
-		*sizeOut = total;
-		*checksumOut = sum;
-	}
-	return ok;
+	*sizeOut = total;
+	*checksumOut = sum;
+	return err;
 }
 
 /* Is there a "path.info"? */
@@ -485,35 +535,77 @@ static VOID StripTrailingSlash(char *dst, STRPTR src, ULONG dstSize)
 		dst[--len] = '\0';
 }
 
+/* Creates the drawer, and the ones it is in, as far as they are missing. */
+static BOOL MakeDrawers(struct EvalCtx *ctx, STRPTR path)
+{
+	char part[NI_MAX_PATH];
+	ULONG i, start = 0;
+	BPTR lock;
+
+	for (i = 0; path[i] && i < sizeof(part) - 1; i++) {
+		if (path[i] == ':') start = i + 1;
+		if (path[i] == '/' && i > start) {
+			part[i] = '\0';
+			lock = CreateDirNoReq((STRPTR)part);
+			if (lock) {
+				UnLock(lock);
+				RecordDir(ctx, (STRPTR)part, TRUE);
+			}
+		}
+		part[i] = path[i];
+	}
+	part[i] = '\0';
+	lock = CreateDirNoReq((STRPTR)part);
+	if (lock) UnLock(lock);
+	RecordDir(ctx, (STRPTR)part, lock != 0);
+	return lock != 0;
+}
+
+/* 0: not there, 1: a file, 2: a drawer; IoErr() says why it is 0 */
+static UBYTE KindOf(STRPTR path)
+{
+	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+	APTR saved;
+	BPTR lock;
+	UBYTE kind = 0;
+	LONG err;
+	if (!fib) return 0;
+	SuppressVolumeRequests(&saved);
+	lock = Lock(path, ACCESS_READ);
+	err = IoErr();
+	if (lock) {
+		if (Examine(lock, fib)) kind = fib->fib_DirEntryType > 0 ? 2 : 1;
+		UnLock(lock);
+	}
+	RestoreVolumeRequests(saved);
+	FreeDosObject(DOS_FIB, fib);
+	SetIoErr(err);
+	return kind;
+}
+
 STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR path;
 	char *norm;
-	BPTR lock;
 
 	if (call->nchild < 2)
-		return (STRPTR)"";
+		return (STRPTR)"0";
 	norm = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 	if (!norm)
-		return (STRPTR)"";
+		return (STRPTR)"0";
 	StripTrailingSlash(norm, Eval(ctx, call->u.children[1]), NI_MAX_PATH);
 	path = (STRPTR)norm;
 
-	lock = CreateDirNoReq(path);
-	if (lock)
-		UnLock(lock);
-	/* CreateDir failing because the directory already exists is fine
-	 * (idempotent re-run of a script); anything else just means the
-	 * subsequent copyfiles into it will fail loudly on its own, which
-	 * is where a real failure signal belongs -- makedir itself never
-	 * marks lastFailed. */
-	ctx->lastFailed = FALSE;
-
+	if (!MakeDrawers(ctx, path)) {
+		UBYTE kind = KindOf(path);
+		if (kind != 2) {
+			RaiseError(ctx, NI_ERR_DOS, kind ? ERROR_OBJECT_EXISTS : IoErr(), (STRPTR)"Can't make the drawer", path);
+			return (STRPTR)"0";
+		}
+	}
 	if (FindFlag(call, (STRPTR)"infos"))
 		MaybeCreateDrawerIcon(ctx, path);
-
-	RecordDir(ctx, path, lock != 0);
-	return path;
+	return (STRPTR)"1";
 }
 
 /* Real Installer's copyfiles/copylib always treat `dest` as a DIRECTORY
@@ -574,15 +666,11 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
  * meaning none of those five ever got installed at all. `choices` and
  * `pattern` (the documented alternatives to `all` for partial-selection
  * copying) aren't implemented either, same reasoning. */
-/* A copy that could not be done is an installation ERROR in the real
- * Installer: the script stops with the message unless the statement said
- * (nofail) / (optional "nofail"), or a (trap ...) around it catches the
- * failure.  Previously every such failure was only printed and the run
- * carried on to declare the package "installed" - RexxReqTools with its
- * library missing from the archive was reported as a success. */
-static VOID CopyFailed(struct EvalCtx *ctx, STRPTR what)
+/* A copy that could not be done ends the installation (or is trapped) unless
+ * the statement allows it. */
+static VOID CopyFailed(struct EvalCtx *ctx, ULONG opts, LONG err, STRPTR what)
 {
-	ctx->lastFailed = TRUE;
+	NILogOnly("copy failed: %s (DOS error %ld)\n", (ULONG)what, err);
 	if (ctx->done)
 		return;
 	if (!UI_Poll()) {                  /* stopped by the user, not a failure */
@@ -590,58 +678,34 @@ static VOID CopyFailed(struct EvalCtx *ctx, STRPTR what)
 		AbortByUser(ctx);
 		return;
 	}
-	if (ctx->copyNoFail || ctx->trapDepth > 0)
+	if ((opts & OPT_NOFAIL) || ((opts & OPT_OKNODELETE) && IsProtectedErr(err)))
 		return;
-	NILogPrintf("Install aborted: %s\n", (ULONG)what);
-	UI_CopyEnd();
-	if (UI_IsOpen()) {
-		char text[NI_MAX_PATH + 160], reason[84];
-		ULONG n = 0;
-		STRPTR p;
-		for (p = (STRPTR)"Can't copy \""; *p; ) text[n++] = *p++;
-		for (p = what; *p && n < NI_MAX_PATH; ) text[n++] = *p++;
-		text[n++] = '"';
-		if (lastCopyErr && Fault(lastCopyErr, (STRPTR)"", (STRPTR)reason, sizeof(reason))) {
-			for (p = (STRPTR)"\n\nDOS Error Type: "; *p; ) text[n++] = *p++;
-			for (p = (STRPTR)reason; *p == ':' || *p == ' '; ) p++;
-			while (*p && n < sizeof(text) - 1) text[n++] = *p++;
-		}
-		text[n] = '\0';
-		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", (STRPTR)text);
-	}
-	ctx->done = TRUE;
-	ctx->success = FALSE;
+	RaiseError(ctx, NI_ERR_DOS, err, (STRPTR)"Can't copy", what);
 }
 
-/* (nofail) flag, or "nofail" inside an (optional ...) list */
-static BOOL CopyIsNoFail(struct SExpr *call)
+/* One file, with its record.  shared: always, not only in LIBS: etc. */
+static BOOL CopyOne(struct EvalCtx *ctx, STRPTR src, STRPTR dst, ULONG opts, BOOL shared)
 {
-	struct SExpr *opt;
-	UWORD i;
-	if (FindFlag(call, (STRPTR)"nofail"))
-		return TRUE;
-	opt = NULL;
-	for (i = 1; i < call->nchild; i++) {
-		struct SExpr *c = call->u.children[i];
-		if (c->type == SX_LIST && c->nchild >= 1 && c->u.children[0]->type == SX_SYMBOL) {
-			STRPTR t = c->u.children[0]->u.text;
-			if ((t[0] == 'o' || t[0] == 'O') && (t[1] == 'p' || t[1] == 'P') && (t[2] == 't' || t[2] == 'T')) {
-				opt = c; break;
-			}
-		}
+	ULONG size, checksum;
+	BOOL record;
+	LONG err = CopyFileReal(ctx, src, dst, opts, &size, &checksum, &record);
+	if (err) {
+		CopyFailed(ctx, opts, err, IsProtectedErr(err) ? dst : src);
+		return FALSE;
 	}
-	if (opt) {
-		for (i = 1; i < opt->nchild; i++) {
-			struct SExpr *a = opt->u.children[i];
-			if (a->type == SX_STRING || a->type == SX_SYMBOL) {
-				STRPTR t = a->u.text;
-				if ((t[0] == 'n' || t[0] == 'N') && (t[1] == 'o' || t[1] == 'O') &&
-				    (t[2] == 'f' || t[2] == 'F'))
-					return TRUE;
-			}
-		}
-	}
-	return FALSE;
+	if (record)
+		NI_RecordFile(ctx->session, dst, shared || IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
+	return TRUE;
+}
+
+static VOID JoinPath(char *out, STRPTR dir, STRPTR name, STRPTR ext)
+{
+	ULONG pos = 0;
+	while (*dir && pos < NI_MAX_PATH - 1) out[pos++] = *dir++;
+	if (pos > 0 && out[pos - 1] != ':' && out[pos - 1] != '/' && pos < NI_MAX_PATH - 1) out[pos++] = '/';
+	while (*name && pos < NI_MAX_PATH - 1) out[pos++] = *name++;
+	while (*ext && pos < NI_MAX_PATH - 1) out[pos++] = *ext++;
+	out[pos] = '\0';
 }
 
 /* The entries shown on the last copyfiles confirmation page, and whether they
@@ -660,230 +724,111 @@ static BOOL Deselected(STRPTR name)
 	return FALSE;
 }
 
-static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOOL wantInfos, BOOL top)
-{
-	BPTR srcLock;
-	BPTR destLock;
-	struct FileInfoBlock *fib;
+static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, ULONG opts, BOOL wantInfos, BOOL top);
 
-	/* CreateDir() hands back a lock on the directory it just created --
-	 * ResolveDestPath already knew to UnLock() it; this new function
-	 * didn't, leaking one open lock per directory level for the rest of
-	 * the process's life (harmless no-op, ignored, if it already
-	 * existed -- CreateDir() then returns NULL, nothing to unlock). */
-	destLock = CreateDirNoReq(destDir);
-	if (destLock)
-		UnLock(destLock);
-	if (wantInfos && top)
-		MaybeCreateDrawerIcon(ctx, destDir);
-	RecordDir(ctx, destDir, destLock != 0);
-
-	srcLock = Lock(srcDir, ACCESS_READ);
-	if (!srcLock) {
-		lastCopyErr = IoErr();
-		NILogPrintf("copyfiles (all) failed: cannot open source directory %s\n", (ULONG)srcDir);
-		CopyFailed(ctx, srcDir);
-		return;
-	}
-
-	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
-	if (!fib) {
-		UnLock(srcLock);
-		return;
-	}
-
-	if (Examine(srcLock, fib)) {
-		while (!ctx->done && ExNext(srcLock, fib)) {
-			char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
-			ULONG pos;
-			STRPTR p;
-
-			if (top && Deselected(fib->fib_FileName))
-				continue;
-
-			pos = 0;
-			for (p = srcDir; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
-			if (pos > 0 && srcPath[pos - 1] != ':' && srcPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
-				srcPath[pos++] = '/';
-			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
-			srcPath[pos] = '\0';
-
-			pos = 0;
-			for (p = destDir; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
-			if (pos > 0 && dstPath[pos - 1] != ':' && dstPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
-				dstPath[pos++] = '/';
-			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
-			dstPath[pos] = '\0';
-
-			if (fib->fib_DirEntryType > 0) {
-				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos, FALSE);
-			} else {
-				ULONG size, checksum;
-				LONG err;
-				if (CopyFileReal((STRPTR)srcPath, (STRPTR)dstPath, &size, &checksum, &err))
-					NI_RecordFile(ctx->session, (STRPTR)dstPath,
-						IsSharedLocation((STRPTR)dstPath) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
-				else
-					/* Silent before this -- a real "(all)" copy that
-					 * failed partway through (e.g. destination full,
-					 * source file vanished) gave zero indication
-					 * anything was wrong, looking identical to success. */
-					{ NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
-					  CopyFailed(ctx, (STRPTR)srcPath); }
-			}
-		}
-	}
-
-	FreeMem(fib, sizeof(struct FileInfoBlock));
-	UnLock(srcLock);
-}
-
-/* Copies srcPath's own accompanying "name.info" sidecar to
- * dstPath+".info", if one exists -- best-effort, silently does nothing
- * if there isn't one. Matches real Installer's own `(infos)` meaning
- * for a single-file copy ("copy icons along with other files"), as
- * distinct from MaybeCreateDrawerIcon's "manufacture a fresh DEFAULT
- * icon", which only makes sense for a directory that doesn't already
- * have one of its own. */
-static VOID MaybeCopySidecarIcon(struct EvalCtx *ctx, STRPTR srcPath, STRPTR dstPath)
+/* Copies srcPath's own icon along, if it has one.  Only these icons lose their
+ * position with (noposition), not those that are copied as files (measured). */
+static VOID MaybeCopySidecarIcon(struct EvalCtx *ctx, STRPTR srcPath, STRPTR dstPath, ULONG opts)
 {
 	char srcInfo[NI_MAX_PATH], dstInfo[NI_MAX_PATH];
-	ULONG pos;
-	STRPTR p;
-	ULONG size, checksum;
-	BPTR probe;
+	JoinPath(srcInfo, (STRPTR)"", srcPath, (STRPTR)".info");
+	JoinPath(dstInfo, (STRPTR)"", dstPath, (STRPTR)".info");
+	if (KindOf((STRPTR)srcInfo) == 1)
+		CopyOne(ctx, (STRPTR)srcInfo, (STRPTR)dstInfo, opts, FALSE);
+}
 
-	pos = 0;
-	for (p = srcPath; *p && pos < NI_MAX_PATH - 6; pos++) srcInfo[pos] = *p++;
-	for (p = (STRPTR)".info"; *p; pos++) srcInfo[pos] = *p++;
-	srcInfo[pos] = '\0';
+/* One entry of a source drawer: a file, or a drawer with all that is in it. */
+static VOID CopyEntry(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, STRPTR name, BOOL isDir,
+	ULONG opts, BOOL icon, BOOL font)
+{
+	char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
 
-	/* Genuinely no sidecar icon to copy is a normal, silent no-op (most
-	 * files don't have one) -- but if one DOES exist and the copy still
-	 * fails, that's worth saying out loud rather than repeating the
-	 * exact silent-failure pattern already fixed elsewhere in this file
-	 * (found via a real DiskSalv4 install where the program file itself
-	 * copied fine but its real, confirmed-present .info never showed up,
-	 * with zero indication anything had gone wrong). */
-	probe = Lock((STRPTR)srcInfo, ACCESS_READ);
-	if (!probe)
+	JoinPath(srcPath, srcDir, name, (STRPTR)"");
+	JoinPath(dstPath, destDir, FilePart(name), (STRPTR)"");
+	if (isDir)
+		CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, opts & ~OPT_NOPOSITION, FALSE, FALSE);
+	else if (!CopyOne(ctx, (STRPTR)srcPath, (STRPTR)dstPath, opts & ~OPT_NOPOSITION, FALSE))
 		return;
-	UnLock(probe);
-
-	pos = 0;
-	for (p = dstPath; *p && pos < NI_MAX_PATH - 6; pos++) dstInfo[pos] = *p++;
-	for (p = (STRPTR)".info"; *p; pos++) dstInfo[pos] = *p++;
-	dstInfo[pos] = '\0';
-
-	{
-		LONG err;
-		if (CopyFileReal((STRPTR)srcInfo, (STRPTR)dstInfo, &size, &checksum, &err))
-			NI_RecordFile(ctx->session, (STRPTR)dstInfo,
-				IsSharedLocation((STRPTR)dstInfo) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
-		else
-			NILogPrintf("copyfiles failed to copy icon: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcInfo, (ULONG)(STRPTR)dstInfo, err);
+	if (icon && !ctx->done)
+		MaybeCopySidecarIcon(ctx, (STRPTR)srcPath, (STRPTR)dstPath, opts);
+	if (font && isDir && !ctx->done) {     /* the drawer topaz needs topaz.font */
+		JoinPath(srcPath, srcDir, name, (STRPTR)".font");
+		JoinPath(dstPath, destDir, FilePart(name), (STRPTR)".font");
+		if (KindOf((STRPTR)srcPath) == 1)
+			CopyOne(ctx, (STRPTR)srcPath, (STRPTR)dstPath, opts, FALSE);
 	}
 }
 
-/* Real Installer.guide: "`pattern' - indicates that files/directories
- * from the source dir matching a pattern should be copied" (with
- * `files` restricting matches to files only, not subdirectories) --
- * `source` here is a DIRECTORY to search, not the file itself, matching
- * `all`'s directory-source handling but filtered by a real AmigaDOS
- * wildcard pattern (ParsePatternNoCase/MatchPatternNoCase -- the same
- * engine Lock()-based tools use) instead of copying everything. Found
- * necessary via a real script (DiskSalv4's own Install) using
- * `(copyfiles (source inputdir) (dest outputdir) (pattern "DiskSalv")
- * (files))` to pick its own program file out of its archive's top-level
- * directory -- previously this fell into the single-file branch and
- * tried (and failed) to open the whole source DIRECTORY as if it were
- * one file. A matched subdirectory is copied whole (via CopyAllFiles),
- * matching the guide's "by default...match and copy subdirectories". */
-static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, STRPTR pattern, BOOL filesOnly, BOOL wantInfos)
+static VOID MakeDest(struct EvalCtx *ctx, STRPTR destDir, BOOL wantInfos)
 {
-	BPTR srcLock, destLock;
+	char dir[NI_MAX_PATH];
+	BPTR lock;
+	StripTrailingSlash(dir, destDir, sizeof(dir));
+	lock = CreateDirNoReq((STRPTR)dir);
+	if (lock) UnLock(lock);
+	if (wantInfos) MaybeCreateDrawerIcon(ctx, (STRPTR)dir);
+	RecordDir(ctx, (STRPTR)dir, lock != 0);
+}
+
+/* Everything in srcDir, or with a pattern what matches it. */
+static VOID CopyMatching(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, STRPTR pattern,
+	BOOL filesOnly, BOOL fonts, ULONG opts, BOOL wantInfos, BOOL top)
+{
 	struct FileInfoBlock *fib;
-	char patBuf[160];
+	char pat[160];
+	BPTR lock;
+	BOOL made = FALSE;
 
-	if (ParsePatternNoCase(pattern, (UBYTE *)patBuf, sizeof(patBuf)) < 0)
-		return;
-
-	destLock = CreateDirNoReq(destDir);
-	if (destLock)
-		UnLock(destLock);
-	if (wantInfos)
-		MaybeCreateDrawerIcon(ctx, destDir);
-	RecordDir(ctx, destDir, destLock != 0);
-
-	srcLock = Lock(srcDir, ACCESS_READ);
-	if (!srcLock) {
-		lastCopyErr = IoErr();
-		NILogPrintf("copyfiles (pattern) failed: cannot open source directory %s\n", (ULONG)srcDir);
-		CopyFailed(ctx, srcDir);
+	if (pattern && ParsePatternNoCase(pattern, (UBYTE *)pat, sizeof(pat)) < 0) {
+		RaiseError(ctx, NI_ERR_PARAM, 0, (STRPTR)"This is not a pattern:", pattern);
 		return;
 	}
-
-	fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
-	if (!fib) {
-		UnLock(srcLock);
-		return;
-	}
-
-	if (Examine(srcLock, fib)) {
-		while (!ctx->done && ExNext(srcLock, fib)) {
-			BOOL isDir = fib->fib_DirEntryType > 0;
-			char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
-			ULONG pos;
-			STRPTR p;
-
-			if (filesOnly && isDir)
-				continue;
-			if (!MatchPatternNoCase((STRPTR)patBuf, fib->fib_FileName))
-				continue;
-			if (Deselected(fib->fib_FileName))
-				continue;
-
-			pos = 0;
-			for (p = srcDir; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
-			if (pos > 0 && srcPath[pos - 1] != ':' && srcPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
-				srcPath[pos++] = '/';
-			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
-			srcPath[pos] = '\0';
-
-			pos = 0;
-			for (p = destDir; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
-			if (pos > 0 && dstPath[pos - 1] != ':' && dstPath[pos - 1] != '/' && pos < NI_MAX_PATH - 1)
-				dstPath[pos++] = '/';
-			for (p = fib->fib_FileName; *p && pos < NI_MAX_PATH - 1;) dstPath[pos++] = *p++;
-			dstPath[pos] = '\0';
-
-			if (isDir) {
-				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos, FALSE);
-				if (wantInfos)
-					MaybeCopySidecarIcon(ctx, (STRPTR)srcPath, (STRPTR)dstPath);
-			} else {
-				ULONG size, checksum;
-				LONG err;
-				if (CopyFileReal((STRPTR)srcPath, (STRPTR)dstPath, &size, &checksum, &err)) {
-					if (wantInfos)
-						MaybeCopySidecarIcon(ctx, (STRPTR)srcPath, (STRPTR)dstPath);
-					NI_RecordFile(ctx->session, (STRPTR)dstPath,
-						IsSharedLocation((STRPTR)dstPath) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
-				} else {
-					/* Silent before this -- a real script's pattern-match
-					 * copy that failed to actually place its file gave
-					 * zero indication anything was wrong (found via a
-					 * real DiskSalv4 run that reported no errors at all
-					 * yet never actually copied the program). */
-					{ NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)(STRPTR)srcPath, (ULONG)(STRPTR)dstPath, err);
-					  CopyFailed(ctx, (STRPTR)srcPath); }
-				}
+	fib = AllocDosObject(DOS_FIB, NULL);
+	lock = fib ? Lock(srcDir, ACCESS_READ) : 0;
+	if (!lock) {
+		CopyFailed(ctx, opts, IoErr(), srcDir);
+	} else {
+		if (!pattern) { MakeDest(ctx, destDir, wantInfos); made = TRUE; }
+		if (Examine(lock, fib))
+			while (!ctx->done && ExNext(lock, fib)) {
+				BOOL isDir = fib->fib_DirEntryType > 0;
+				STRPTR name = (STRPTR)fib->fib_FileName;
+				if (top && Deselected(name)) continue;
+				if (pattern && ((filesOnly && isDir) || !MatchPatternNoCase((STRPTR)pat, name))) continue;
+				if (!made) { MakeDest(ctx, destDir, wantInfos); made = TRUE; }
+				/* without a pattern the icons are copied anyway */
+				CopyEntry(ctx, srcDir, destDir, name, isDir, opts, pattern && wantInfos, pattern && fonts);
 			}
-		}
+		UnLock(lock);
 	}
+	if (fib) FreeDosObject(DOS_FIB, fib);
+}
 
-	FreeMem(fib, sizeof(struct FileInfoBlock));
-	UnLock(srcLock);
+static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, ULONG opts, BOOL wantInfos, BOOL top)
+{
+	CopyMatching(ctx, srcDir, destDir, NULL, FALSE, FALSE, opts, wantInfos, top);
+}
+
+/* The names in (choices <name> <name> ...), or NULL. */
+static STRPTR *ReadChoices(struct EvalCtx *ctx, struct SExpr *call, UWORD *count)
+{
+	UWORD i, j, n = 0;
+	for (i = 1; i < call->nchild; i++) {
+		struct SExpr *c = call->u.children[i];
+		STRPTR *names;
+		if (c->type != SX_LIST || c->nchild < 2 || c->u.children[0]->type != SX_SYMBOL ||
+		    !StrEqCI(c->u.children[0]->u.text, (STRPTR)"choices"))
+			continue;
+		names = ArenaAlloc(ctx->arena, sizeof(STRPTR) * c->nchild);
+		if (!names) return NULL;
+		for (j = 1; j < c->nchild; j++) {
+			STRPTR name = Eval(ctx, c->u.children[j]);
+			if (*name) names[n++] = name;
+		}
+		*count = n;
+		return names;
+	}
+	return NULL;
 }
 
 /* Per the real, public Installer.guide: `confirm' is documented on
@@ -1003,11 +948,20 @@ static BOOL ConfirmInWindow(struct EvalCtx *ctx, struct SExpr *call, STRPTR prom
 		STRPTR names[PICK_MAX];
 		UBYTE one = TRUE;
 		char *path = ArenaAlloc(ctx->arena, NI_MAX_PATH);
-		UWORD i;
+		STRPTR *choice;
+		UWORD i, nchoice = 0;
 		if (!path)
 			return TRUE;
 		AddStr(path, 0, NI_MAX_PATH, *dest);
-		if (FindFlag(call, (STRPTR)"all") || FindKeywordArg(ctx, call, (STRPTR)"pattern")) {
+		if ((choice = ReadChoices(ctx, call, &nchoice)) != NULL && nchoice <= PICK_MAX) {
+			for (i = 0; i < nchoice; i++) {
+				AddStr(pickName[i], 0, sizeof(pickName[0]), choice[i]);
+				names[i] = (STRPTR)pickName[i];
+				pickOn[i] = TRUE;
+			}
+			pickCount = nchoice;
+			r = UI_ConfirmCopy(prompt, help, names, pickOn, pickCount, path, NI_MAX_PATH);
+		} else if (FindFlag(call, (STRPTR)"all") || FindKeywordArg(ctx, call, (STRPTR)"pattern")) {
 			ScanSource(src, FindFlag(call, (STRPTR)"all") ? NULL : FindKeywordArg(ctx, call, (STRPTR)"pattern"),
 				FindFlag(call, (STRPTR)"files"), TRUE);
 			for (i = 0; i < pickCount; i++) names[i] = (STRPTR)pickName[i];
@@ -1095,8 +1049,7 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 	CloseLibrary(IntuitionBase);
 
 	if (gadget == 0) {
-		ctx->done = TRUE;
-		ctx->success = FALSE;
+		AbortByUser(ctx);
 		return FALSE;
 	}
 	copyAsked = gadget == 1;
@@ -1127,80 +1080,75 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR destDir = FindKeywordArg(ctx, call, (STRPTR)"dest");
 	STRPTR newname = FindKeywordArg(ctx, call, (STRPTR)"newname");
 	STRPTR pattern = FindKeywordArg(ctx, call, (STRPTR)"pattern");
-	BOOL wantInfos = FindFlag(call, (STRPTR)"infos");
-	STRPTR dst;
-	ULONG size, checksum;
+	BOOL wantInfos = FindFlag(call, (STRPTR)"infos"), fonts = FindFlag(call, (STRPTR)"fonts");
+	BOOL all = FindFlag(call, (STRPTR)"all"), files = FindFlag(call, (STRPTR)"files");
+	STRPTR *choice, dst;
+	UWORD nchoice = 0, i;
+	ULONG opts;
+	UBYTE kind;
 
 	if (!src || !destDir) {
-		ctx->lastFailed = TRUE;
+		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"copyfiles without a source or dest", NULL);
 		return (STRPTR)"";
 	}
+	opts = ReadOptions(ctx, call);
 	if (!VolumeExists(destDir)) {
-		NILogPrintf("copyfiles failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
-		ctx->copyNoFail = CopyIsNoFail(call);
-		CopyFailed(ctx, destDir);
+		CopyFailed(ctx, opts, ERROR_DEVICE_NOT_MOUNTED, destDir);
 		return (STRPTR)"";
 	}
 	pickCount = 0;
-	if (!ConfirmCopyOp(ctx, call, FALSE, src, newname, &destDir)) {
-		ctx->lastFailed = FALSE;
+	if (!ConfirmCopyOp(ctx, call, FALSE, src, newname, &destDir))
 		return destDir;
+	if (Pretending(ctx, call))
+		return destDir;
+	kind = KindOf(src);
+	if (!kind) {
+		CopyFailed(ctx, opts, IoErr(), src);
+		return (STRPTR)"";
 	}
-	if (Pretending(ctx, call)) {
-		ctx->lastFailed = FALSE;
-		return destDir;
+	choice = ReadChoices(ctx, call, &nchoice);
+	if (kind == 2 && !all && !pattern && !choice) {
+		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"The script does not say what to copy from", src);
+		return (STRPTR)"";
 	}
 	MaybeNoteNoSubfolder(ctx, destDir);
-	ctx->copyNoFail = CopyIsNoFail(call);
 
-	if (FindFlag(call, (STRPTR)"all")) {
-		ctx->lastFailed = FALSE;
-		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, NULL, FALSE, FALSE));
-		CopyAllFiles(ctx, src, destDir, wantInfos, TRUE);
-		UI_CopyEnd();
-		return destDir;
-	}
-
-	if (pattern) {
-		ctx->lastFailed = FALSE;
-		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, pattern, FindFlag(call, (STRPTR)"files"), FALSE));
-		CopyPatternMatch(ctx, src, destDir, pattern, FindFlag(call, (STRPTR)"files"), wantInfos);
-		UI_CopyEnd();
-		return destDir;
-	}
-
-	dst = ResolveDestPath(ctx, destDir, src, newname, wantInfos);
-
-	{
-		LONG err;
-		BOOL copied;
-		UI_CopyBegin(FileSize(src));
-		copied = CopyFileReal(src, dst, &size, &checksum, &err);
-		UI_CopyEnd();
-		if (!copied) {
-			NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
-			CopyFailed(ctx, src);
-			return (STRPTR)"";
+	if (kind == 2 && choice) {
+		if (UI_IsOpen()) {
+			ULONG total = 0;
+			for (i = 0; i < nchoice; i++) {
+				char path[NI_MAX_PATH];
+				JoinPath(path, src, choice[i], (STRPTR)"");
+				total += KindOf((STRPTR)path) == 2 ? ScanSource((STRPTR)path, NULL, FALSE, FALSE) : FileSize((STRPTR)path);
+			}
+			UI_CopyBegin(total);
 		}
+		for (i = 0; i < nchoice && !ctx->done; i++) {
+			char path[NI_MAX_PATH];
+			if (Deselected(choice[i])) continue;
+			JoinPath(path, src, choice[i], (STRPTR)"");
+			kind = KindOf((STRPTR)path);
+			if (!kind) {
+				CopyFailed(ctx, opts, IoErr(), (STRPTR)path);
+				continue;
+			}
+			if (i == 0 || pickCount) MakeDest(ctx, destDir, wantInfos);
+			CopyEntry(ctx, src, destDir, choice[i], kind == 2, opts, wantInfos, fonts);
+		}
+		UI_CopyEnd();
+	} else if (kind == 2) {
+		if (all) pattern = NULL;
+		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, pattern, files && !all, FALSE));
+		CopyMatching(ctx, src, destDir, pattern, files, fonts, opts, wantInfos, TRUE);
+		UI_CopyEnd();
+	} else {
+		dst = ResolveDestPath(ctx, destDir, src, newname, wantInfos);
+		UI_CopyBegin(FileSize(src));
+		if (CopyOne(ctx, src, dst, opts & ~OPT_NOPOSITION, FALSE) && wantInfos)
+			MaybeCopySidecarIcon(ctx, src, dst, opts);
+		UI_CopyEnd();
 	}
-
-	/* `(infos)` on this single-file path previously only ever affected a
-	 * freshly-created DEST DIRECTORY's own icon (ResolveDestPath's
-	 * MaybeCreateDrawerIcon call) -- the source FILE's own sidecar
-	 * ".info" was never copied at all here, unlike the (all)/(pattern)
-	 * branches (CopyAllFiles/CopyPatternMatch), which already call
-	 * MaybeCopySidecarIcon correctly. Found live via a real ToolManager
-	 * install: `(copyfiles (source "/WBStartup/ToolManager") (dest
-	 * "SYS:WBStartup") (infos) ...)` copied the starter binary but never
-	 * its icon, which SYS:WBStartup's own auto-launch-at-boot scan
-	 * requires to even recognize it as a startup item -- a real,
-	 * user-visible breakage ("no icon"), not just cosmetic. */
-	if (wantInfos)
-		MaybeCopySidecarIcon(ctx, src, dst);
-
-	ctx->lastFailed = FALSE;
-	NI_RecordFile(ctx->session, dst, IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
-	return dst;
+	return ctx->done ? (STRPTR)"" : destDir;
 }
 
 STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
@@ -1209,41 +1157,37 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR destDir = FindKeywordArg(ctx, call, (STRPTR)"dest");
 	STRPTR newname = FindKeywordArg(ctx, call, (STRPTR)"newname");
 	STRPTR dst;
-	ULONG size, checksum;
+	ULONG opts;
 	LONG dstVer;
 
 	if (!src || !destDir) {
-		ctx->lastFailed = TRUE;
+		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"copylib without a source or dest", NULL);
 		return (STRPTR)"";
 	}
+	opts = ReadOptions(ctx, call);
 	if (!VolumeExists(destDir)) {
-		NILogPrintf("copylib failed: %s does not exist (volume not mounted)\n", (ULONG)destDir);
-		ctx->copyNoFail = CopyIsNoFail(call);
-		CopyFailed(ctx, destDir);
+		CopyFailed(ctx, opts, ERROR_DEVICE_NOT_MOUNTED, destDir);
 		return (STRPTR)"";
 	}
 	/* the same version is there already: nothing to ask, nothing to do */
 	dst = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 	if (dst) {
-		AddStr((char *)dst, 0, NI_MAX_PATH, destDir);
-		AddPart(dst, newname ? newname : FilePart(src), NI_MAX_PATH);
+		JoinPath((char *)dst, destDir, newname ? newname : FilePart(src), (STRPTR)"");
 		dstVer = GetFileVersionFromDisk(dst);
-		if (dstVer != 0 && dstVer == GetFileVersionFromDisk(src)) {
-			ctx->lastFailed = FALSE;
-			return dst;
-		}
+		if (dstVer != 0 && dstVer == GetFileVersionFromDisk(src))
+			return (STRPTR)"";
 	}
 	pickCount = 0;
-	if (!ConfirmCopyOp(ctx, call, TRUE, src, newname, &destDir)) {
-		ctx->lastFailed = FALSE;
-		return destDir;
-	}
-	if (Pretending(ctx, call)) {
-		ctx->lastFailed = FALSE;
-		return destDir;
+	if (!ConfirmCopyOp(ctx, call, TRUE, src, newname, &destDir))
+		return (STRPTR)"";
+	if (Pretending(ctx, call))
+		return (STRPTR)"";
+	/* a missing library is an error, even with "nofail" */
+	if (!KindOf(src)) {
+		CopyFailed(ctx, 0, IoErr(), src);
+		return (STRPTR)"";
 	}
 	MaybeNoteNoSubfolder(ctx, destDir);
-	ctx->copyNoFail = CopyIsNoFail(call);
 	dst = ResolveDestPath(ctx, destDir, src, newname, FALSE);
 
 	/* Real Installer.guide: "Copies one file using version checking;
@@ -1253,127 +1197,242 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	 * skip isn't a failure -- the existing file is untouched, so nothing
 	 * is recorded for it (this package didn't install it). */
 	dstVer = GetFileVersionFromDisk(dst);
-	if (!copyAsked && dstVer != 0 && dstVer >= GetFileVersionFromDisk(src)) {
-		ctx->lastFailed = FALSE;
-		return dst;
-	}
+	if (!copyAsked && dstVer != 0 && dstVer >= GetFileVersionFromDisk(src))
+		return (STRPTR)"";
 
-	{
-		LONG err;
-		BOOL copied;
-		UI_CopyBegin(FileSize(src));
-		copied = CopyFileReal(src, dst, &size, &checksum, &err);
-		UI_CopyEnd();
-		if (!copied) {
-			NILogPrintf("copylib failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
-			CopyFailed(ctx, src);
-			return (STRPTR)"";
-		}
-	}
-
-	if (FindFlag(call, (STRPTR)"infos"))
-		MaybeCopySidecarIcon(ctx, src, dst);
-
-	ctx->lastFailed = FALSE;
 	/* Always shared: a library is inherently a candidate for other
 	 * packages to depend on too, regardless of destination heuristics. */
-	NI_RecordFile(ctx->session, dst, NIF_SHARED, size, checksum);
-	return dst;
+	UI_CopyBegin(FileSize(src));
+	if (CopyOne(ctx, src, dst, opts, TRUE) && FindFlag(call, (STRPTR)"infos"))
+		MaybeCopySidecarIcon(ctx, src, dst, opts);
+	UI_CopyEnd();
+	return (STRPTR)"";
 }
 
+/* (rename <old> <new> (disk)) -- -1 if it was done, else 0; never an error. */
 STRPTR PrimRename(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR oldPath = FindKeywordArg(ctx, call, (STRPTR)"oldname");
-	STRPTR newPath = FindKeywordArg(ctx, call, (STRPTR)"newname");
+	char *oldPath = ArenaAlloc(ctx->arena, NI_MAX_PATH), *newPath = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	APTR saved;
+	BOOL ok;
 
-	if (!oldPath || !newPath) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
+	if (call->nchild < 3 || !oldPath || !newPath)
+		return (STRPTR)"0";
+	StripTrailingSlash(oldPath, Eval(ctx, call->u.children[1]), NI_MAX_PATH);
+	StripTrailingSlash(newPath, Eval(ctx, call->u.children[2]), NI_MAX_PATH);
+	if (ctx->done)
+		return (STRPTR)"0";
+
+	SuppressVolumeRequests(&saved);
+	if (FindFlag(call, (STRPTR)"disk"))
+		ok = Relabel((STRPTR)oldPath, (STRPTR)newPath) != 0;
+	else {
+		ok = Rename((STRPTR)oldPath, (STRPTR)newPath) != 0;
+		if (ok) NI_RecordRename(ctx->session, (STRPTR)oldPath, (STRPTR)newPath);
 	}
-
-	if (!Rename(oldPath, newPath)) {
-		NILogPrintf("rename failed: %s -> %s\n", (ULONG)oldPath, (ULONG)newPath);
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
-	}
-	ctx->lastFailed = FALSE;
-
-	/* Recorded as a fresh entry at the new path -- this interpreter
-	 * doesn't try to retroactively relabel a prior ENTRY at oldPath
-	 * (which may well belong to an earlier, already-committed package
-	 * anyway), see this file's top comment. */
-	NI_RecordFile(ctx->session, newPath, IsSharedLocation(newPath) ? NIF_SHARED : NIF_PRIVATE, 0, 0);
-	return newPath;
+	RestoreVolumeRequests(saved);
+	NILogOnly("[rename] %s -> %s%s\n", (ULONG)(STRPTR)oldPath, (ULONG)(STRPTR)newPath,
+		(ULONG)(STRPTR)(ok ? "" : ": failed"));
+	return ok ? (STRPTR)"-1" : (STRPTR)"0";
 }
 
+struct NameList {
+	struct NameList *next;
+	BOOL isDir;
+	char name[1];
+};
+
+static struct NameList *AddName(struct EvalCtx *ctx, struct NameList *list, STRPTR name, BOOL isDir)
+{
+	struct NameList *e;
+	ULONG n = 0;
+	while (name[n]) n++;
+	e = ArenaAlloc(ctx->arena, sizeof(struct NameList) + n);
+	if (!e) return list;
+	CopyMem(name, e->name, n + 1);
+	e->isDir = isDir;
+	e->next = list;
+	return e;
+}
+
+static VOID DeleteOne(struct EvalCtx *ctx, STRPTR path, ULONG opts)
+{
+	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+	BPTR lock = fib ? Lock(path, ACCESS_READ) : 0;
+	LONG bits = 0;
+	if (lock) {
+		if (Examine(lock, fib)) bits = fib->fib_Protection;
+		UnLock(lock);
+		/* "a write protected file is considered delete protected as well" */
+		if (!(bits & (FIBF_WRITE | FIBF_DELETE)) ||
+		    (MayUnprotect(ctx, opts, path, (STRPTR)"Delete it?") && SetProtection(path, 0)))
+			NILogOnly("[delete] %s%s\n", (ULONG)path, (ULONG)(STRPTR)(DeleteFile(path) ? "" : ": failed"));
+	}
+	if (fib) FreeDosObject(DOS_FIB, fib);
+}
+
+static VOID DeleteTree(struct EvalCtx *ctx, STRPTR dir, ULONG opts)
+{
+	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+	struct NameList *list = NULL;
+	BPTR lock = fib ? Lock(dir, ACCESS_READ) : 0;
+	if (lock) {
+		if (Examine(lock, fib))
+			while (ExNext(lock, fib))
+				list = AddName(ctx, list, (STRPTR)fib->fib_FileName, fib->fib_DirEntryType > 0);
+		UnLock(lock);
+	}
+	if (fib) FreeDosObject(DOS_FIB, fib);
+	for (; list; list = list->next) {
+		char path[NI_MAX_PATH];
+		JoinPath(path, dir, (STRPTR)list->name, (STRPTR)"");
+		if (list->isDir) DeleteTree(ctx, (STRPTR)path, opts);
+		else DeleteOne(ctx, (STRPTR)path, opts);
+	}
+	if (!IsBareAssignRoot(dir)) DeleteOne(ctx, dir, opts);
+}
+
+/* (delete <file or pattern> (all) (infos) (optional ...)) -- nothing to
+ * delete, or something protected, is never an error. */
 STRPTR PrimDelete(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR path;
+	char *path = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	char pat[NI_MAX_PATH * 2 + 2];
+	struct NameList *list = NULL;
+	BOOL all = FindFlag(call, (STRPTR)"all"), infos = FindFlag(call, (STRPTR)"infos");
+	ULONG opts;
+	APTR saved;
+	UBYTE kind;
 
-	if (call->nchild < 2) {
-		ctx->lastFailed = TRUE;
+	if (call->nchild < 2 || !path)
 		return (STRPTR)"";
-	}
-	path = Eval(ctx, call->u.children[1]);
+	StripTrailingSlash(path, Eval(ctx, call->u.children[1]), NI_MAX_PATH);
+	if (!path[0] || ctx->done)
+		return (STRPTR)"";
+	opts = ReadOptions(ctx, call);
 
-	if (!DeleteFile(path)) {
-		ctx->lastFailed = TRUE;
-		return (STRPTR)"";
+	SuppressVolumeRequests(&saved);
+	kind = KindOf((STRPTR)path);
+	if (kind) {
+		list = AddName(ctx, NULL, (STRPTR)path, kind == 2);
+	} else if (ParsePatternNoCase((STRPTR)path, (UBYTE *)pat, sizeof(pat)) == 1) {
+		/* all names first: the drawer must not change while it is read */
+		struct AnchorPath *ap = AllocMem(sizeof(struct AnchorPath) + NI_MAX_PATH, MEMF_CLEAR);
+		if (ap) {
+			LONG err;
+			ap->ap_Strlen = NI_MAX_PATH;
+			for (err = MatchFirst((STRPTR)path, ap); !err; err = MatchNext(ap))
+				list = AddName(ctx, list, (STRPTR)ap->ap_Buf, ap->ap_Info.fib_DirEntryType > 0);
+			MatchEnd(ap);
+			FreeMem(ap, sizeof(struct AnchorPath) + NI_MAX_PATH);
+		}
+	} else if (infos)
+		list = AddName(ctx, NULL, (STRPTR)path, FALSE);
+	for (; list; list = list->next) {
+		if (all && list->isDir) DeleteTree(ctx, (STRPTR)list->name, opts);
+		else DeleteOne(ctx, (STRPTR)list->name, opts);
+		if (infos) {
+			char icon[NI_MAX_PATH];
+			JoinPath(icon, (STRPTR)"", (STRPTR)list->name, (STRPTR)".info");
+			DeleteOne(ctx, (STRPTR)icon, opts);
+		}
 	}
-	ctx->lastFailed = FALSE;
-	return path;
+	RestoreVolumeRequests(saved);
+	return (STRPTR)"";
 }
 
-/* Per the real, public Installer.guide's "s_textfile" node, the
- * parameter that actually carries the content to write is `append'
- * ("a string to be appended to the new text file") -- there is NO
- * `data' parameter documented anywhere in the real spec at all. This
- * previously looked for `data' exclusively, which no real script
- * anywhere in this project's corpus ever passes -- both ClassAct2Demo's
- * own `(textfile (dest "ENVARC:ClassAct/ClassAct") (append ""))` and
- * ToolManager's own `(textfile (dest ...) (append @each-name) (safe))`
- * use the real `append' keyword, so `data' was always NULL and this
- * primitive silently failed (`ctx->lastFailed = TRUE', file never even
- * created) on every real-world call, unnoticed until ToolManager's own
- * language-choice ENV: variable roundtrip made the failure's effects
- * visible several steps downstream (a copy step trying to open
- * "/Help/ToolManager.guide" instead of "/Help/english/ToolManager.guide",
- * DOS error 205). `append' is optional per the spec (an omitted one
- * still creates an empty file, matching ClassAct2Demo's own `(append
- * "")` producing an empty marker file) -- only `dest' is truly
- * required. */
+struct TextOut { BPTR fh; ULONG size, checksum; BOOL ok; };
+
+static VOID WriteText(struct TextOut *t, STRPTR s, LONG len)
+{
+	LONG i;
+	if (Write(t->fh, s, len) != len) t->ok = FALSE;
+	t->size += (ULONG)len;
+	for (i = 0; i < len; i++)
+		t->checksum = ((t->checksum << 1) | (t->checksum >> 31)) ^ (UBYTE)s[i];
+}
+
+/* (textfile (dest <file>) (append <string>...) (include <file>) ...) -- the
+ * strings and files are written in the order they are given; a file that is
+ * not there is left out. */
 STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR dst = FindKeywordArg(ctx, call, (STRPTR)"dest");
-	STRPTR data = FindKeywordArg(ctx, call, (STRPTR)"append");
-	BPTR fh;
-	ULONG size = 0, checksum = 0;
-	STRPTR p;
+	struct TextOut t;
+	APTR saved;
+	UWORD i, j;
+	LONG replaced, err;
 
 	if (!dst) {
-		ctx->lastFailed = TRUE;
+		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"textfile without a dest", NULL);
 		return (STRPTR)"";
 	}
-	if (!data)
-		data = (STRPTR)"";
-
-	fh = Open(dst, MODE_NEWFILE);
-	if (!fh) {
-		NILogPrintf("textfile failed: %s\n", (ULONG)dst);
-		ctx->lastFailed = TRUE;
+	if (ctx->done)
+		return (STRPTR)"";
+	SuppressVolumeRequests(&saved);
+	replaced = NI_SaveReplaced(ctx->session, dst);
+	/* the old file may be one of the parts of the new one, so it is first
+	 * written under another name */
+	{
+		char temp[NI_MAX_PATH];
+		BOOL there = KindOf(dst) == 1;
+		JoinPath(temp, (STRPTR)"", dst, (STRPTR)"");
+		if (there) {
+			*(char *)PathPart((STRPTR)temp) = '\0';
+			AddPart((STRPTR)temp, (STRPTR)"NewInstall.tmp", sizeof(temp));
+		}
+		t.fh = Open((STRPTR)temp, MODE_NEWFILE);
+		if (!t.fh) {
+			err = IoErr();
+			RestoreVolumeRequests(saved);
+			RaiseError(ctx, NI_ERR_DOS, err, (STRPTR)"Can't write", dst);
+			return (STRPTR)"";
+		}
+		t.size = t.checksum = 0;
+		t.ok = TRUE;
+		for (i = 1; i < call->nchild; i++) {
+			struct SExpr *c = call->u.children[i];
+			BOOL include;
+			if (c->type != SX_LIST || c->nchild < 2 || c->u.children[0]->type != SX_SYMBOL) continue;
+			include = StrEqCI(c->u.children[0]->u.text, (STRPTR)"include");
+			if (!include && !StrEqCI(c->u.children[0]->u.text, (STRPTR)"append")) continue;
+			for (j = 1; j < c->nchild; j++) {
+				STRPTR s = Eval(ctx, c->u.children[j]);
+				if (include) {
+					BPTR in = Open(s, MODE_OLDFILE);
+					char buf[256];
+					LONG n;
+					if (!in) continue;
+					while ((n = Read(in, buf, sizeof(buf))) > 0) WriteText(&t, (STRPTR)buf, n);
+					Close(in);
+				} else {
+					LONG n = 0;
+					while (s[n]) n++;
+					if (n) WriteText(&t, s, n);
+				}
+			}
+		}
+		err = t.ok ? 0 : IoErr();
+		Close(t.fh);
+		if (t.ok && there) {
+			if (!DeleteFile(dst)) {
+				err = IoErr();
+				t.ok = FALSE;
+			} else if (!Rename((STRPTR)temp, dst)) {
+				err = IoErr();
+				t.ok = FALSE;
+			}
+		}
+		if (!t.ok) DeleteFile((STRPTR)temp);
+	}
+	RestoreVolumeRequests(saved);
+	if (!t.ok) {
+		RaiseError(ctx, NI_ERR_DOS, err, (STRPTR)"Can't write", dst);
 		return (STRPTR)"";
 	}
-	for (p = data; *p; p++)
-		size++;
-	Write(fh, data, size);
-	Close(fh);
-
-	for (p = data; *p; p++)
-		checksum = ((checksum << 1) | (checksum >> 31)) ^ (UBYTE)*p;
-
-	ctx->lastFailed = FALSE;
-	NI_RecordFile(ctx->session, dst, IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, size, checksum);
-	return dst;
+	if (replaced != NI_REPLACE_FAILED)
+		NI_RecordFile(ctx->session, dst, IsSharedLocation(dst) ? NIF_SHARED : NIF_PRIVATE, t.size, t.checksum);
+	return (STRPTR)"";
 }
 
 /* (protect <file> [<flags string>] [<decimal mask>] [(safe)]) -- per
@@ -1385,7 +1444,8 @@ STRPTR PrimTextfile(struct EvalCtx *ctx, struct SExpr *call)
  * editing individual flags relative to the file's current mask ('g'/
  * 'o' switch the following rwed flags to the group/other bit sets,
  * where a 1 bit means GRANTED, per dos/dos.h's FIBF_GRP_ and FIBF_OTR_
- * constants). Setting returns 1 on success, 0 on failure. `(safe)`
+ * constants). Setting returns -1 on success (as Installer
+ * 43.3 does; the guide says 1), 0 on failure. `(safe)`
  * relates to real
  * Installer's PRETEND mode, which this interpreter doesn't implement
  * (nothing is ever pretended), so it's accepted and ignored. */
@@ -1397,7 +1457,6 @@ STRPTR PrimProtect(struct EvalCtx *ctx, struct SExpr *call)
 	APTR savedWindowPtr;
 
 	if (call->nchild < 2) {
-		ctx->lastFailed = TRUE;
 		return (STRPTR)"-1";
 	}
 	file = Eval(ctx, call->u.children[1]);
@@ -1428,8 +1487,6 @@ STRPTR PrimProtect(struct EvalCtx *ctx, struct SExpr *call)
 			UnLock(lock);
 		}
 		RestoreVolumeRequests(savedWindowPtr);
-		if (prot == -1)
-			ctx->lastFailed = TRUE;
 		return FormatNumber(ctx->arena, prot);
 	}
 
@@ -1516,9 +1573,7 @@ STRPTR PrimProtect(struct EvalCtx *ctx, struct SExpr *call)
 		{
 			BOOL ok = SetProtection(file, (ULONG)mask) ? TRUE : FALSE;
 			RestoreVolumeRequests(savedWindowPtr);
-			if (!ok)
-				ctx->lastFailed = TRUE;
-			return (STRPTR)(ok ? "1" : "0");
+			return (STRPTR)(ok ? "-1" : "0");
 		}
 	}
 }
