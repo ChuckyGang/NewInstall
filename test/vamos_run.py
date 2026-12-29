@@ -272,7 +272,9 @@ def main():
         libs = os.path.join(SYS, "Libs") if os.path.isdir(os.path.join(SYS, "Libs")) else os.path.join(SYS, "libs")
         if not os.path.exists(os.path.join(SYS, "BigOut", "file699.txt")): errs.append("not everything was installed")
         if ";BEGIN Big ASL" not in now: errs.append("no startup lines")
+        open(os.path.join(SYS, "BigOut.info"), "w").write("icon")   # not in the record
         rc, out = run(["UNINSTALL", "Big Pack 1.0"])
+        if os.path.exists(os.path.join(SYS, "BigOut.info")): errs.append("the icon of the drawer was left behind")
         if not any("Errors: 0" in l for l in out): errs.append("UNINSTALL: " + " | ".join(out[-4:]))
         if os.path.exists(os.path.join(SYS, "BigOut")): errs.append("files were left behind")
         if open(us, encoding="latin-1").read() != was: errs.append("S:User-Startup is not what it was")

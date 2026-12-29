@@ -76,6 +76,10 @@ reported as "modified", so a hand-edited config file isn't silently
 thrown away). `PRETEND` reports what would happen without changing
 anything.
 
+Uninstalling removes the drawers that the installation made, once they are
+empty, together with their icons. If an assign still points to such a drawer,
+the drawer is taken out of that assign first.
+
 ## Build
 
 ```

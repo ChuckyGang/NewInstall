@@ -218,6 +218,121 @@ static BOOL PathExists(STRPTR path)
 	return TRUE;
 }
 
+/* TRUE if path is there and is a drawer (wantDir) or a file (!wantDir);
+ * with onlyEmpty the drawer has to be empty too. */
+static BOOL IsKind(STRPTR path, BOOL wantDir, BOOL onlyEmpty)
+{
+	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
+	BPTR lock;
+	BOOL yes = FALSE;
+
+	if (!fib) return FALSE;
+	lock = Lock(path, ACCESS_READ);
+	if (lock) {
+		if (Examine(lock, fib)) {
+			yes = (fib->fib_DirEntryType > 0) == (wantDir != FALSE);
+			if (yes && onlyEmpty)
+				yes = !ExNext(lock, fib) && IoErr() == ERROR_NO_MORE_ENTRIES;
+		}
+		UnLock(lock);
+	}
+	FreeDosObject(DOS_FIB, fib);
+	return yes;
+}
+
+struct AssignName {
+	struct AssignName *next;
+	BOOL single;            /* one directory only */
+	char name[34];          /* room for a ':' */
+};
+
+/* The system does not work without these, wherever they point. */
+static BOOL IsSystemAssign(STRPTR name)
+{
+	static const char names[] = "SYS\0C\0L\0S\0LIBS\0DEVS\0FONTS\0T\0ENV\0ENVARC\0";
+	const char *n = names;
+	while (*n) {
+		STRPTR a = name;
+		const char *b = n;
+		while (*a && *b && ((*a >= 'a' && *a <= 'z') ? *a - 32 : *a) == *b) { a++; b++; }
+		if (!*a && !*b) return TRUE;
+		while (*n) n++;
+		n++;
+	}
+	return FALSE;
+}
+
+/* An assign to a drawer keeps the drawer from being deleted.  Takes the
+ * drawer out of all assigns; the other directories of an assign stay.  Only
+ * for an empty drawer that the package has made: nothing can be using it. */
+static VOID RemoveAssignsTo(STRPTR path)
+{
+	struct AssignName *list = NULL, *a;
+	struct DosList *dl;
+	BPTR dir, lock;
+
+	/* the names first: no file system may be called while the list of
+	 * devices is locked */
+	dl = LockDosList(LDF_ASSIGNS | LDF_READ);
+	while ((dl = NextDosEntry(dl, LDF_ASSIGNS)) != NULL) {
+		UBYTE *b = (UBYTE *)BADDR(dl->dol_Name);
+		ULONG i;
+		if (dl->dol_Type != DLT_DIRECTORY || !b || b[0] > 32) continue;
+		a = AllocMem(sizeof(struct AssignName), MEMF_ANY);
+		if (!a) break;
+		for (i = 0; i < b[0]; i++) a->name[i] = (char)b[i + 1];
+		a->name[i] = '\0';
+		a->single = dl->dol_misc.dol_assign.dol_List == NULL;
+		a->next = list;
+		list = a;
+	}
+	UnLockDosList(LDF_ASSIGNS | LDF_READ);
+
+	dir = Lock(path, ACCESS_READ);
+	while ((a = list) != NULL) {
+		list = a->next;
+		if (dir && !a->single) {
+			RemAssignList((STRPTR)a->name, dir);
+		} else if (dir && !IsSystemAssign((STRPTR)a->name)) {
+			ULONG i = 0;
+			while (a->name[i]) i++;
+			a->name[i] = ':'; a->name[i + 1] = '\0';
+			lock = Lock((STRPTR)a->name, ACCESS_READ);
+			a->name[i] = '\0';
+			if (lock) {
+				BOOL same = SameLock(lock, dir) == LOCK_SAME;
+				UnLock(lock);
+				if (same) AssignLock((STRPTR)a->name, 0);
+			}
+		}
+		FreeMem(a, sizeof(struct AssignName));
+	}
+	if (dir) UnLock(dir);
+}
+
+/* Deletes a drawer, and then its icon: without the drawer it is of no use.
+ * Scripts often copy the icon with a command, so it is not in the record. */
+static BOOL DeleteDrawer(STRPTR path)
+{
+	char icon[NI_MAX_PATH + 6];
+	ULONG i, k;
+
+	if (!DeleteFile(path)) {
+		LONG err = IoErr();
+		if (!IsKind(path, TRUE, TRUE)) {
+			SetIoErr(err);
+			return FALSE;
+		}
+		RemoveAssignsTo(path);
+		if (!DeleteFile(path)) return FALSE;
+	}
+	for (i = 0; path[i] && i < NI_MAX_PATH; i++) icon[i] = path[i];
+	if (i && icon[i - 1] == '/') i--;
+	for (k = 0; k < 6; k++) icon[i + k] = ".info"[k];
+	if (IsKind((STRPTR)icon, FALSE, FALSE)) DeleteFile((STRPTR)icon);
+	return TRUE;
+}
+
 static VOID FreeItems(struct Item *it)
 {
 	struct Item *nx;
@@ -318,7 +433,7 @@ static VOID RevertItems(struct Item *list, STRPTR pkgName, ULONG flags,
 		case NI_ENTRY_DIR:
 			if (flags & (NIUF_DRYRUN | NIUF_KEEPFILES)) {
 				removed++;
-			} else if (DeleteFile(e->path)) {
+			} else if (DeleteDrawer(e->path)) {
 				removed++;
 			} else if ((delErr = IoErr()), !PathExists(e->path)) {
 				removed++;              /* already gone, see above */
