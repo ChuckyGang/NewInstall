@@ -309,6 +309,21 @@ static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksum
 	return ok;
 }
 
+/* Is there a "path.info"? */
+static BOOL HasIcon(STRPTR path)
+{
+	char info[NI_MAX_PATH];
+	ULONG pos = 0;
+	STRPTR p;
+	BPTR lock;
+	for (p = path; *p && pos < NI_MAX_PATH - 6; ) info[pos++] = *p++;
+	for (p = (STRPTR)".info"; *p; ) info[pos++] = *p++;
+	info[pos] = '\0';
+	lock = Lock((STRPTR)info, ACCESS_READ);
+	if (lock) UnLock(lock);
+	return lock != 0;
+}
+
 /* `(infos)` on makedir means "also give this new directory an icon" --
  * a plain directory with no matching .info file is invisible on
  * Workbench (found the hard way: a real install put files exactly
@@ -328,13 +343,21 @@ static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksum
  * -- and worse, an orphaned child .info left its OWN parent directory
  * looking non-empty, blocking that directory's own DeleteFile() at
  * uninstall time (Tools/RtgMaster failed to delete because DevDocs.info
- * and Includes.info were still sitting in it). */
+ * and Includes.info were still sitting in it).
+ *
+ * Checked against Installer 43.3: makedir and copyfiles with `(infos)`
+ * give the drawer named by the script an icon if it has none, also when
+ * the drawer itself was already there; an existing icon is never
+ * replaced, drawers below it get none, and copylib never makes one. */
 static VOID MaybeCreateDrawerIcon(struct EvalCtx *ctx, STRPTR path)
 {
-	struct Library *IconBase = OpenLibrary((STRPTR)"icon.library", 37);
+	struct Library *IconBase;
 	struct DiskObject *diskObj;
 	BOOL wrote = FALSE;
 
+	if (IsBareAssignRoot(path) || HasIcon(path))
+		return;
+	IconBase = OpenLibrary((STRPTR)"icon.library", 37);
 	if (!IconBase)
 		return;
 
@@ -414,15 +437,7 @@ STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call)
 	 * marks lastFailed. */
 	ctx->lastFailed = FALSE;
 
-	/* Only for a genuinely NEW directory (see ResolveDestPath/
-	 * CopyAllFiles/CopyPatternMatch's own matching comment, same real
-	 * bug found via a real DiskSalv4 install landing in the actual
-	 * system "SYS:Tools" drawer) -- an already-existing directory may
-	 * have its own real icon; don't overwrite it with a fresh generic
-	 * one just because this script's own makedir call happened to
-	 * target an already-existing path (idempotent re-run, or a path
-	 * that was never this script's to begin with). */
-	if (lock && FindFlag(call, (STRPTR)"infos"))
+	if (FindFlag(call, (STRPTR)"infos"))
 		MaybeCreateDrawerIcon(ctx, path);
 
 	if (!IsBareAssignRoot(path))
@@ -460,14 +475,10 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
 	destDir = (STRPTR)normDir;
 
 	lock = CreateDirNoReq(destDir); /* harmless no-op (fails, ignored) if it already exists */
-	if (lock) {
+	if (lock)
 		UnLock(lock);
-		/* Only for a genuinely NEW directory -- don't slap a fresh
-		 * default icon onto one that already existed and may already
-		 * have its own. */
-		if (wantInfos)
-			MaybeCreateDrawerIcon(ctx, destDir);
-	}
+	if (wantInfos)
+		MaybeCreateDrawerIcon(ctx, destDir);
 	/* Recorded UNCONDITIONALLY, regardless of whether CreateDir() just
 	 * created this directory or it already existed -- matches
 	 * PrimMakedir's own established behavior (records even when the
@@ -611,19 +622,10 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 	 * the process's life (harmless no-op, ignored, if it already
 	 * existed -- CreateDir() then returns NULL, nothing to unlock). */
 	destLock = CreateDirNoReq(destDir);
-	if (destLock) {
+	if (destLock)
 		UnLock(destLock);
-		/* Only for a genuinely NEW directory (see ResolveDestPath's own
-		 * comment) -- an ALREADY-EXISTING destination might well be a
-		 * real, pre-existing system directory (found via a real
-		 * DiskSalv4 install whose docs section defaulted straight into
-		 * "SYS:Tools", the actual Workbench Tools drawer) with its own
-		 * real icon; blindly overwriting that with a fresh generic
-		 * drawer icon on every install that lands files there would be
-		 * a genuinely unwanted side effect, not just a cosmetic one. */
-		if (wantInfos)
-			MaybeCreateDrawerIcon(ctx, destDir);
-	}
+	if (wantInfos && top)
+		MaybeCreateDrawerIcon(ctx, destDir);
 	if (!IsBareAssignRoot(destDir))
 		NI_RecordDir(ctx->session, destDir);
 
@@ -758,16 +760,10 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 		return;
 
 	destLock = CreateDirNoReq(destDir);
-	if (destLock) {
+	if (destLock)
 		UnLock(destLock);
-		/* Only for a genuinely NEW directory -- see CopyAllFiles's own
-		 * comment (same real bug found via the same DiskSalv4 test):
-		 * an already-existing destination might be a real system
-		 * directory with its own real icon, not something to overwrite
-		 * with a fresh generic one. */
-		if (wantInfos)
-			MaybeCreateDrawerIcon(ctx, destDir);
-	}
+	if (wantInfos)
+		MaybeCreateDrawerIcon(ctx, destDir);
 	if (!IsBareAssignRoot(destDir))
 		NI_RecordDir(ctx->session, destDir);
 
@@ -815,6 +811,8 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 
 			if (isDir) {
 				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos, FALSE);
+				if (wantInfos)
+					MaybeCopySidecarIcon(ctx, (STRPTR)srcPath, (STRPTR)dstPath);
 			} else {
 				ULONG size, checksum;
 				LONG err;
@@ -1001,6 +999,8 @@ static BOOL SourceExists(STRPTR src)
 	return lock != 0;
 }
 
+static BOOL copyAsked;      /* the user said yes to this copy on a confirmation page */
+
 static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 	STRPTR src, STRPTR newname, STRPTR *dest)
 {
@@ -1010,6 +1010,7 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 	char wrapped[1024];
 	LONG gadget;
 
+	copyAsked = FALSE;
 	if (!ConfirmWanted(ctx, call))
 		return TRUE;
 	/* Confirmed live against real Installer 4.33: a `(confirm)`-gated
@@ -1029,8 +1030,10 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 	/* nothing to ask about if it is not there: the copy reports that */
 	if (UI_IsOpen() && !SourceExists(src))
 		return TRUE;
-	if (UI_IsOpen())
-		return ConfirmInWindow(ctx, call, prompt, lib, src, newname, dest);
+	if (UI_IsOpen()) {
+		copyAsked = ConfirmInWindow(ctx, call, prompt, lib, src, newname, dest);
+		return copyAsked;
+	}
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 	if (!IntuitionBase)
@@ -1056,7 +1059,8 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 		ctx->success = FALSE;
 		return FALSE;
 	}
-	return gadget == 1;
+	copyAsked = gadget == 1;
+	return copyAsked;
 }
 
 static ULONG FileSize(STRPTR path)
@@ -1166,6 +1170,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR newname = FindKeywordArg(ctx, call, (STRPTR)"newname");
 	STRPTR dst;
 	ULONG size, checksum;
+	LONG dstVer;
 
 	if (!src || !destDir) {
 		ctx->lastFailed = TRUE;
@@ -1176,6 +1181,17 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		ctx->copyNoFail = CopyIsNoFail(call);
 		CopyFailed(ctx, destDir);
 		return (STRPTR)"";
+	}
+	/* the same version is there already: nothing to ask, nothing to do */
+	dst = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	if (dst) {
+		AddStr((char *)dst, 0, NI_MAX_PATH, destDir);
+		AddPart(dst, newname ? newname : FilePart(src), NI_MAX_PATH);
+		dstVer = GetFileVersionFromDisk(dst);
+		if (dstVer != 0 && dstVer == GetFileVersionFromDisk(src)) {
+			ctx->lastFailed = FALSE;
+			return dst;
+		}
 	}
 	pickCount = 0;
 	if (!ConfirmCopyOp(ctx, call, TRUE, src, newname, &destDir)) {
@@ -1188,20 +1204,18 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	MaybeNoteNoSubfolder(ctx, destDir);
 	ctx->copyNoFail = CopyIsNoFail(call);
-	dst = ResolveDestPath(ctx, destDir, src, newname, FindFlag(call, (STRPTR)"infos"));
+	dst = ResolveDestPath(ctx, destDir, src, newname, FALSE);
 
 	/* Real Installer.guide: "Copies one file using version checking;
 	 * i.e., it only overwrites an existing file if the new file has a
-	 * higher version/revision number." A skip here isn't a failure --
-	 * the existing file is untouched, so nothing is recorded for it
-	 * (this package didn't install it). */
-	{
-		LONG srcVer = GetFileVersionFromDisk(src);
-		LONG dstVer = GetFileVersionFromDisk(dst);
-		if (dstVer != 0 && dstVer >= srcVer) {
-			ctx->lastFailed = FALSE;
-			return dst;
-		}
+	 * higher version/revision number." Someone who saw both versions on
+	 * the confirmation page and went ahead gets the older one, though. A
+	 * skip isn't a failure -- the existing file is untouched, so nothing
+	 * is recorded for it (this package didn't install it). */
+	dstVer = GetFileVersionFromDisk(dst);
+	if (!copyAsked && dstVer != 0 && dstVer >= GetFileVersionFromDisk(src)) {
+		ctx->lastFailed = FALSE;
+		return dst;
 	}
 
 	{
@@ -1216,6 +1230,9 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 			return (STRPTR)"";
 		}
 	}
+
+	if (FindFlag(call, (STRPTR)"infos"))
+		MaybeCopySidecarIcon(ctx, src, dst);
 
 	ctx->lastFailed = FALSE;
 	/* Always shared: a library is inherently a candidate for other

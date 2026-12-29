@@ -394,9 +394,13 @@ static VOID PageFree(struct Page *pg)
 	pg->first = pg->last = NULL;
 }
 
+static VOID CopyBoxClose(VOID);
+static VOID CopyBoxIdleClose(VOID);
+
 /* Start a new page in the window. */
 static VOID PageNew(VOID)
 {
+	CopyBoxClose();
 	PageFree(&page);
 	Erase(win->BorderLeft, borT, (WORD)(W - win->BorderLeft - win->BorderRight),
 		(WORD)(H - borT - win->BorderBottom));
@@ -517,6 +521,7 @@ BOOL UI_YesNo(STRPTR heading, STRPTR text)
 	WORD w = ReqBtnW();
 
 	if (!win) return FALSE;
+	CopyBoxIdleClose();
 	ReqInit(&q);
 	AddButton(&q.pg, ID_PROCEED, 4, ReqBtnY(), w, (STRPTR)"Yes", FALSE);
 	AddButton(&q.pg, ID_NO, (WORD)(8 + w), ReqBtnY(), w, (STRPTR)"No", FALSE);
@@ -538,6 +543,7 @@ VOID UI_Notice(STRPTR heading, STRPTR text)
 	BOOL busy = isBusy;
 
 	if (!win) return;
+	CopyBoxIdleClose();
 	ReqInit(&q);
 	AddButton(&q.pg, ID_PROCEED, (WORD)((ReqW() - ReqBtnW()) / 2), ReqBtnY(), ReqBtnW(), (STRPTR)"Proceed", FALSE);
 	if (ReqShow(&q)) {
@@ -1663,9 +1669,10 @@ LONG UI_ConfirmCopy(STRPTR prompt, STRPTR help, STRPTR *names, UBYTE *selected, 
 
 static struct {
 	struct ReqBox q;
-	BOOL on;
+	BOOL on, busy;              /* the box is up; a copy is going on */
 	ULONG total, done, cur, curDone;
-	WORD drawn;
+	WORD drawn, drawerY;
+	char drawer[NI_MAX_PATH];   /* as shown */
 } cp;
 
 static WORD BarX(VOID) { return 62; }
@@ -1695,33 +1702,50 @@ static VOID DrawBar(BOOL all)
 
 VOID UI_CopyBegin(ULONG totalBytes)
 {
-	if (!win || cp.on) return;
+	if (!win || cp.busy) return;
+	cp.busy = TRUE;
+	cp.total = totalBytes;
+	cp.done = cp.cur = cp.curDone = 0;
+	cp.drawn = 0;
+	if (cp.on) {                /* still up from the previous statement */
+		Erase((WORD)(BarX() + 2), (WORD)(BarY() + 1), (WORD)(BarW() - 4), (WORD)(fh + 1));
+		return;
+	}
+	cp.drawer[0] = '\0';
 	ReqInit(&cp.q);
 	AddButton(&cp.q.pg, ID_ABORT, (WORD)((ReqW() - ReqBtnW()) / 2), ReqBtnY(), ReqBtnW(), AbortLabel(), FALSE);
 	if (!ReqShow(&cp.q)) { ReqEnd(&cp.q); return; }
 	cp.on = TRUE;
-	cp.total = totalBytes;
-	cp.done = cp.cur = cp.curDone = 0;
-	cp.drawn = 0;
 	Bevel(BarX(), BarY(), BarW(), (WORD)(fh + 3), TRUE);
 	Busy(TRUE);
 }
 
 VOID UI_CopyFile(STRPTR name, STRPTR drawer, ULONG size)
 {
-	WORD y = (WORD)(2 + fh + 1);
+	WORD y = (WORD)(2 + fh + 1), nameY;
 	char path[NI_MAX_PATH];
 	if (!cp.on) return;
 	cp.done += cp.cur;
 	cp.cur = size;
 	cp.curDone = 0;
-	Erase(2, y, (WORD)(ReqW() - 4), (WORD)(BarY() - y));
 	Put(path, 0, sizeof(path), drawer);
 	RealName(path, sizeof(path));
+	/* the same drawer again: only the name changes, so nothing else blinks */
+	if (cp.drawer[0] && CmpCI((STRPTR)cp.drawer, (STRPTR)path) == 0) {
+		nameY = (WORD)(y + fh + 1);
+		Erase(2, nameY, (WORD)(ReqW() - 4), (WORD)(cp.drawerY - nameY));
+		if (Centred(name, 0, ReqW(), nameY, cp.drawerY, FALSE) <= cp.drawerY) {
+			DrawBar(TRUE);
+			return;
+		}
+	}
+	Erase(2, y, (WORD)(ReqW() - 4), (WORD)(BarY() - y));
 	y = Centred((STRPTR)"Copying file:", 0, ReqW(), y, BarY(), TRUE);
 	y = Centred(name, 0, ReqW(), y, BarY(), FALSE);
+	cp.drawerY = y;
 	y = Centred((STRPTR)"To drawer:", 0, ReqW(), (WORD)(y + fh + 1), BarY(), TRUE);
 	Centred((STRPTR)path, 0, ReqW(), y, BarY(), FALSE);
+	Put(cp.drawer, 0, sizeof(cp.drawer), (STRPTR)path);
 	DrawBar(TRUE);
 }
 
@@ -1731,12 +1755,19 @@ BOOL UI_CopyTick(ULONG bytes)
 	return UI_Poll();
 }
 
-VOID UI_CopyEnd(VOID)
+/* The box stays up: scripts often copy one file per statement, and closing
+ * and opening it every time flickers.  The next page takes it away. */
+VOID UI_CopyEnd(VOID) { cp.busy = FALSE; }
+
+static VOID CopyBoxClose(VOID)
 {
+	cp.busy = FALSE;
 	if (!cp.on) return;
 	ReqEnd(&cp.q);
 	cp.on = FALSE;
 }
+
+static VOID CopyBoxIdleClose(VOID) { if (!cp.busy) CopyBoxClose(); }
 
 /* While the script is working: has the user asked to stop? */
 BOOL UI_Poll(VOID)
@@ -1764,7 +1795,7 @@ VOID UI_Close(VOID)
 {
 	struct Message *m;
 	if (win) {
-		UI_CopyEnd();
+		CopyBoxClose();
 		PageFree(&page);
 		while ((m = GetMsg(win->UserPort)) != NULL) ReplyMsg(m);
 		CloseWindow(win);

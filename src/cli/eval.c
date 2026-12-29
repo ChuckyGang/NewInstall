@@ -609,8 +609,9 @@ BOOL ConfirmWanted(struct EvalCtx *ctx, struct SExpr *call)
 			if (arg->type == SX_SYMBOL && *s != 'n' && *s != 'N' && *s != 'a' && *s != 'A' &&
 			    *s != 'e' && *s != 'E')
 				s = Eval(ctx, arg);
-			if (*s == 'n' || *s == 'N' || *s == '0') need = '0';
-			else if (*s == 'a' || *s == 'A' || *s == '1') need = '1';
+			/* a Novice is never asked, not even with (confirm "novice") */
+			if (*s == 'n' || *s == 'N' || *s == '0' || *s == 'a' || *s == 'A' || *s == '1')
+				need = '1';
 		}
 		return EnvGet(ctx->env, (STRPTR)"@user-level")[0] >= need;
 	}

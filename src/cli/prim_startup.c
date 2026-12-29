@@ -204,8 +204,9 @@ static BOOL __attribute__((noinline)) ApplyStartupBlock(STRPTR marker, STRPTR co
  * (help @startup-help) (command #startup-command))` was silently
  * applying the User-Startup edit with NO confirmation at all -- this
  * interpreter never read `prompt'/`help' here, previously applying the
- * change unconditionally. As the guide says, it is shown to Average and
- * Expert users, and to Novice users only with `(confirm)'. Reuses the
+ * change unconditionally. The guide says it is shown to
+ * Average and Expert users, but Installer 43.3 shows it to Experts only,
+ * with or without `(confirm ...)'. Reuses the
  * Proceed/Skip This Part/Abort shape real Installer itself uses for
  * this exact confirmation. */
 static LONG ShowStartupConfirm(STRPTR prompt)
@@ -297,8 +298,7 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 
 	{
 		STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
-		if (prompt && (EnvGet(ctx->env, (STRPTR)"@user-level")[0] > '0' ||
-		    FindFlag(call, (STRPTR)"confirm"))) {
+		if (prompt && EnvGet(ctx->env, (STRPTR)"@user-level")[0] == '2') {
 			/* UI_ABORT/OK/SKIP are 0/1/2, like the requester's gadgets */
 			LONG gadget = UI_IsOpen()
 				? UI_Confirm(prompt, FindKeywordArg(ctx, call, (STRPTR)"help"), (STRPTR)"Proceed")
