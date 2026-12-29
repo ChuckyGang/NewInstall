@@ -1,11 +1,10 @@
-/* `NewInstall LIST` -- table of installed packages. */
+/* `NewInstall LIST` -- what is installed, and where it came from. */
 #include <exec/types.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 
 #include "../lib/niapi.h"
 #include "nilog.h"
-
 
 void CmdList(void)
 {
@@ -15,17 +14,16 @@ void CmdList(void)
 
 	iter = NI_OpenPackageList();
 	if (iter) {
-		NILogPrintf("%-20s %-10s %-20s %s\n",
-			(ULONG)(STRPTR)"NAME", (ULONG)(STRPTR)"VERSION",
-			(ULONG)(STRPTR)"INSTALLED", (ULONG)(STRPTR)"TRACKING");
+		/* name, date and script: what is needed to install it all again */
+		NILogPrintf("%-24s %-10s %s\n", (ULONG)(STRPTR)"NAME",
+			(ULONG)(STRPTR)"INSTALLED", (ULONG)(STRPTR)"INSTALLED FROM");
 
 		while ((name = NI_NextPackageName(iter)) != NULL) {
 			struct NIPackageInfo info;
 			if (NI_GetPackageInfo(name, &info)) {
-				NILogPrintf("%-20s %-10s %-20s %s\n",
-					(ULONG)(STRPTR)info.Name, (ULONG)(STRPTR)info.Version,
-					(ULONG)(STRPTR)info.Installed,
-					(ULONG)(STRPTR)(info.Tracking == NI_TRACKING_PARTIAL ? "PARTIAL" : "complete"));
+				info.Installed[10] = '\0';
+				NILogPrintf("%-24s %-10s %s\n", (ULONG)(STRPTR)info.Name,
+					(ULONG)(STRPTR)info.Installed, (ULONG)(STRPTR)info.Script);
 				count++;
 			}
 		}

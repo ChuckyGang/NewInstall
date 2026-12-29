@@ -301,6 +301,9 @@ def main():
         head = open(rec, encoding="latin-1").read().split("\n\n")[0].lower() if os.path.exists(rec) else ""
         if ":scripts/hello/hello.install" not in head or "installedfrom=\n" in head + "\n":
             errs.append("the record has no full path of the script: " + head.replace("\n", " "))
+        rc, out = run(["LIST"])
+        if not any(l.startswith("Relative ") and l.lower().endswith(":scripts/hello/hello.install") for l in out):
+            errs.append("LIST does not say where it was installed from")
         results.append(("arguments", errs, [], out))
 
     # directory argument: installer given a DIRECTORY finds the install script

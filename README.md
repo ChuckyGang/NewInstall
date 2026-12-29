@@ -39,7 +39,7 @@ like reqtools). Built with the Bartman/Abyss ELF toolchain
 NewInstall                                 window with the installed software
 NewInstall ?                               about, and all arguments
 NewInstall <script>                        run an Installer-language script
-NewInstall LIST                            table of installed packages
+NewInstall LIST                            what is installed, when, and from which script
 NewInstall INFO <package>                  full manifest dump for one package
 NewInstall UNINSTALL <package> [FORCE] [PRETEND]
                                           (also reverts + clears an aborted install's record)
@@ -64,6 +64,9 @@ display, in the screen's own font. The arguments and tooltypes of the
 original work too (`APPNAME`, `MINUSER`, `DEFUSER`, `NOPRETEND`,
 `NOPRINT`, `NOLOG` ...). If the window cannot be opened, plain
 requesters and the Shell are used instead.
+
+`NewInstall LIST >file` keeps the list of everything that is installed and
+where it came from, for the day you want to install it all again.
 
 `UNINSTALL FORCE` also deletes files whose on-disk content no longer
 matches what was recorded at install time (normally left in place and

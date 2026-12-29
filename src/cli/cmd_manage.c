@@ -167,7 +167,7 @@ static VOID ShowInfo(struct Pkg *pkg)
 		t.len = 0;
 		AddField(&t, (STRPTR)"Version: ", (STRPTR)info.Version);
 		AddField(&t, (STRPTR)"Installed: ", (STRPTR)info.Installed);
-		AddField(&t, (STRPTR)"From: ", (STRPTR)info.InstalledFrom);
+		AddField(&t, (STRPTR)"Installed from: ", (STRPTR)info.Script);
 		Add(&t, (STRPTR)"Contains: ");
 		AddCount(&t, files, (STRPTR)"file", (STRPTR)"files");
 		Add(&t, (STRPTR)" (");
