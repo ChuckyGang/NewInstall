@@ -262,7 +262,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	BPTR fh;
 	UBYTE *buf;
 	LONG size;
-	char pkgName[NI_MAX_NAME];
+	char pkgName[NI_MAX_NAME], fullPath[NI_MAX_PATH];
 	struct Arena arena;
 	struct Parser parser;
 	struct SExpr **program;
@@ -278,6 +278,9 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		CannotRun((STRPTR)"Cannot find script", scriptPath);
 		goto closeLib;
 	}
+	/* for the record: with the volume and all drawers, also when the script
+	 * was given as "Install" in the current directory */
+	if (!NameFromLock(lock, (STRPTR)fullPath, sizeof(fullPath))) fullPath[0] = '\0';
 
 	/* Real Installer scripts commonly reference bundled files via paths
 	 * relative to the archive's own directory -- e.g. RTGMaster's own
@@ -553,7 +556,8 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	EnvSet(env, (STRPTR)"@makedir-help", (STRPTR)"A new drawer will be created.");
 	EnvSet(env, (STRPTR)"@startup-help", (STRPTR)"Commands will be added to S:User-Startup so the software works after a reboot.");
 
-	ctx.session = NI_BeginInstall((STRPTR)pkgName, (STRPTR)"", scriptPath);
+	ctx.session = NI_BeginInstall((STRPTR)pkgName, (STRPTR)"",
+		fullPath[0] ? (STRPTR)fullPath : scriptPath);
 	if (!ctx.session) {
 		NILogPrintf("Cannot begin install session for %s\n", (ULONG)(STRPTR)pkgName);
 		ArenaFree(&arena);

@@ -44,7 +44,7 @@ uninstall — entries are walked in reverse), then a final `END` line.
 PACKAGE=HelloApp
 VERSION=1.2
 INSTALLED=2026-07-12 14:03:11
-SCRIPT=Install
+SCRIPT=Amiga:Install/HelloApp/Install
 INSTALLEDFROM=Amiga:Install/HelloApp/
 TRACKING=COMPLETE
 NOTES=
@@ -62,7 +62,8 @@ Header fields:
 - `PACKAGE` — name, matches the filename (without `.manifest`).
 - `VERSION` — free-form string from the install script.
 - `INSTALLED` — `YYYY-MM-DD HH:MM:SS`, set at `NI_BeginInstall`.
-- `SCRIPT` — path to the install script that was run, for reference.
+- `SCRIPT` — full path (volume and drawers) of the install script that was
+  run, so that the software can be found and installed again later.
 - `INSTALLEDFROM` — the script's own containing directory (`pathonly`
   of `SCRIPT`), i.e. the source archive/drawer this package was
   installed FROM (not the script file itself). Shown by `NewInstall
