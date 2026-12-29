@@ -231,6 +231,8 @@ BOOL NI_NextIncomplete(APTR iter, struct NIIncompleteInfo *out)
 				for (q = it->fib->fib_FileName; *q && j < NI_MAX_PATH - 1;) fullPath[j++] = *q++;
 				fullPath[j] = '\0';
 				fh = Open(fullPath, MODE_OLDFILE);
+				/* the installation that writes it has it for itself */
+				out->Running = !fh && IoErr() == ERROR_OBJECT_IN_USE;
 			}
 			if (fh) {
 				char line[256];

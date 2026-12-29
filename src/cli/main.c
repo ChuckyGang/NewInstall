@@ -186,7 +186,7 @@ static BOOL WordEqCI(STRPTR a, STRPTR b)
  * that a stray `.manifest.partial` even means anything. That kind of
  * stop can't show a dialog itself (the process is just dead), so the
  * next best thing -- the next NewInstall launch -- checks for it.
- * Scoped to a launch without arguments, before the list of installed
+ * Scoped to a launch without arguments (Shell or icon), before the list of installed
  * software is shown. Only NI_INCOMPLETE_PARTIAL entries are offered here (a
  * genuinely still-open, crash-interrupted install) -- an already-
  * NI_INCOMPLETE_ABORTED entry means the user was already asked and
@@ -205,7 +205,7 @@ static void CheckIncompleteInstalls(void)
 		while (NI_NextIncomplete(incIter, &inc)) {
 			BOOL rollback = FALSE;
 
-			if (inc.Status != NI_INCOMPLETE_PARTIAL)
+			if (inc.Status != NI_INCOMPLETE_PARTIAL || inc.Running)
 				continue;
 
 			if (IntuitionBase) {
@@ -716,6 +716,7 @@ static void RunFromWorkbench(struct WBStartup *wb)
 	} else
 		manage = TRUE;
 
+	if (manage) CheckIncompleteInstalls();
 	if (manage && !CmdManage()) {
 		NILogConsole(TRUE);
 		PrintBuildStamp();

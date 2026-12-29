@@ -222,6 +222,7 @@ struct NIIncompleteInfo {
 	char  Name[NI_MAX_NAME];
 	ULONG Status;     /* NI_INCOMPLETE_* */
 	ULONG EntryCount; /* ENTRY lines recorded before the interruption */
+	BOOL  Running;    /* being installed right now by another NewInstall */
 };
 
 /* () -> iterator, or NULL. */

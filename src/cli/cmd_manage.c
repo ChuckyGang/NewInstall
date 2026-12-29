@@ -22,6 +22,7 @@ struct Pkg {
 #define ST_COMPLETE 0
 #define ST_ABORTED  1
 #define ST_CRASHED  2
+#define ST_RUNNING  3
 
 /* A text that is cut off when its buffer is full. */
 struct Text { char *buf; ULONG size, len; };
@@ -107,8 +108,8 @@ static struct Pkg *ReadPkgs(UWORD *n)
 		while (NI_NextIncomplete(iter, &inc)) {
 			/* uninstalling by name takes the finished one first */
 			for (p = list; p && !SameName((STRPTR)p->name, (STRPTR)inc.Name); p = p->next) ;
-			if (!p) AddPkg(&list, n, (STRPTR)inc.Name, (STRPTR)"not finished",
-				inc.Status == NI_INCOMPLETE_ABORTED ? ST_ABORTED : ST_CRASHED);
+			if (!p) AddPkg(&list, n, (STRPTR)inc.Name, inc.Running ? (STRPTR)"installing now" : (STRPTR)"not finished",
+				inc.Running ? ST_RUNNING : inc.Status == NI_INCOMPLETE_ABORTED ? ST_ABORTED : ST_CRASHED);
 		}
 		NI_CloseIncompleteList(iter);
 	}
@@ -131,8 +132,9 @@ static VOID ShowInfo(struct Pkg *pkg)
 		Add(&t, pkg->state == ST_ABORTED ?
 			(STRPTR)"It was aborted, and what had been installed by then was kept. "
 			"\"Uninstall...\" removes it." :
-			(STRPTR)"The computer was reset or crashed while it was going on. Install the "
-			"software again; after that it can be uninstalled.");
+			pkg->state == ST_RUNNING ? (STRPTR)"It is going on right now." :
+			(STRPTR)"The computer was reset or crashed while it was going on. "
+			"\"Uninstall...\" rolls it back: what had been installed by then is removed.");
 		UI_ShowText((STRPTR)pkg->name, (STRPTR)small);
 		return;
 	}
@@ -215,10 +217,18 @@ static BOOL RemovePkg(struct Pkg *pkg)
 	struct Text t;
 
 	t.buf = buf; t.size = sizeof(buf); t.len = 0;
-	if (pkg->state == ST_CRASHED) {
-		UI_Notice((STRPTR)"Sorry...", (STRPTR)"This installation was interrupted by a reset or a crash. "
-			"Install the software again; after that it can be uninstalled.");
+	if (pkg->state == ST_RUNNING) {
+		UI_Notice((STRPTR)"Sorry...", (STRPTR)"This software is being installed right now.");
 		return FALSE;
+	}
+	if (pkg->state == ST_CRASHED) {
+		Add(&t, (STRPTR)"The installation of\n");
+		Add(&t, (STRPTR)pkg->name);
+		Add(&t, (STRPTR)"\nwas interrupted by a reset or a crash.\n\nDo you want to roll it back?");
+		if (!UI_YesNo((STRPTR)"Please confirm...", (STRPTR)buf)) return FALSE;
+		UI_Wait((STRPTR)"Rolling back...\n\nPlease wait.");
+		NI_RollbackIncompleteByName((STRPTR)pkg->name);
+		return TRUE;                    /* gone from the list */
 	}
 	Add(&t, (STRPTR)"Do you want to uninstall\n");
 	Add(&t, (STRPTR)pkg->name);
