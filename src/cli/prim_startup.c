@@ -204,15 +204,10 @@ static BOOL __attribute__((noinline)) ApplyStartupBlock(STRPTR marker, STRPTR co
  * (help @startup-help) (command #startup-command))` was silently
  * applying the User-Startup edit with NO confirmation at all -- this
  * interpreter never read `prompt'/`help' here, previously applying the
- * change unconditionally. The spec technically gates this display on
- * user level (NORMAL/EXPERT, or NOVICE+`(confirm)`), but this
- * interpreter deliberately has no auto-skip-by-user-level behavior
- * anywhere else (see runscript.c/prim_control.c's own comments: it
- * always prompts regardless of @user-level) -- so, consistently, this
- * always shows the confirmation whenever the script supplies a
- * `prompt', rather than trying to replicate level-gating done nowhere
- * else in this codebase. Reuses the Proceed/Skip This Part/Abort shape
- * real Installer itself uses for this exact confirmation. */
+ * change unconditionally. As the guide says, it is shown to Average and
+ * Expert users, and to Novice users only with `(confirm)'. Reuses the
+ * Proceed/Skip This Part/Abort shape real Installer itself uses for
+ * this exact confirmation. */
 static LONG ShowStartupConfirm(STRPTR prompt)
 {
 	struct Library *IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
@@ -302,7 +297,8 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 
 	{
 		STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
-		if (prompt) {
+		if (prompt && (EnvGet(ctx->env, (STRPTR)"@user-level")[0] > '0' ||
+		    FindFlag(call, (STRPTR)"confirm"))) {
 			/* UI_ABORT/OK/SKIP are 0/1/2, like the requester's gadgets */
 			LONG gadget = UI_IsOpen()
 				? UI_Confirm(prompt, FindKeywordArg(ctx, call, (STRPTR)"help"), (STRPTR)"Proceed")

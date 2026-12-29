@@ -854,14 +854,10 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
  * the modification proceeds silently." Found live via a real
  * ToolManager install: its `(copylib ... (confirm))' for
  * toolmanager.library and `(copyfiles ... (confirm))' for the
- * preferences editor both copied completely silently, letting
- * NewInstall race several steps ahead (10% -> 50% complete) before the
- * user could react at all, while real Installer showed a "Proceed with
- * Copy / Skip This Part / Abort Install" dialog for each. Same "always
- * show regardless of user-level" rationale as startup's/message's own
- * confirm popups (see prim_startup.c/prim_control.c): this interpreter
- * has no per-level auto-skip anywhere, so `confirm' always shows here
- * too rather than trying to replicate level-gating done nowhere else.
+ * preferences editor both copied completely silently, while real
+ * Installer (as Expert) showed a "Proceed with Copy / Skip This Part /
+ * Abort Install" page for each. `(confirm)' alone means expert only,
+ * `(confirm average)' includes Intermediate users (ConfirmWanted).
  * Returns TRUE to proceed with the copy, FALSE to skip it -- for an
  * Abort, ctx->done/ctx->success are set directly (same convention as
  * every other Abort gadget in this codebase), so the caller only needs
@@ -1014,7 +1010,7 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
 	char wrapped[1024];
 	LONG gadget;
 
-	if (!FindFlag(call, (STRPTR)"confirm"))
+	if (!ConfirmWanted(ctx, call))
 		return TRUE;
 	/* Confirmed live against real Installer 4.33: a `(confirm)`-gated
 	 * copy called from inside a `foreach` loop body (e.g. MUI's

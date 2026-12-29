@@ -591,3 +591,28 @@ BOOL FindFlag(struct SExpr *call, STRPTR keyword)
 	}
 	return FALSE;
 }
+
+BOOL ConfirmWanted(struct EvalCtx *ctx, struct SExpr *call)
+{
+	UWORD i;
+	for (i = 1; i < call->nchild; i++) {
+		struct SExpr *child = call->u.children[i];
+		char need = '2';
+		if (child->type != SX_LIST || child->nchild < 1 ||
+		    child->u.children[0]->type != SX_SYMBOL ||
+		    !StrEq(child->u.children[0]->u.text, (STRPTR)"confirm"))
+			continue;
+		if (child->nchild > 1) {
+			struct SExpr *arg = child->u.children[1];
+			STRPTR s = arg->type == SX_SYMBOL ? arg->u.text : Eval(ctx, arg);
+			/* a symbol is the level's name, or else a variable */
+			if (arg->type == SX_SYMBOL && *s != 'n' && *s != 'N' && *s != 'a' && *s != 'A' &&
+			    *s != 'e' && *s != 'E')
+				s = Eval(ctx, arg);
+			if (*s == 'n' || *s == 'N' || *s == '0') need = '0';
+			else if (*s == 'a' || *s == 'A' || *s == '1') need = '1';
+		}
+		return EnvGet(ctx->env, (STRPTR)"@user-level")[0] >= need;
+	}
+	return FALSE;
+}
