@@ -87,18 +87,31 @@ static void PrintBuildStamp(void)
 	Flush(Output());
 }
 
+/* About and how to use it: for `?' and for anything we do not understand.
+ * PrintBuildStamp() already printed the name and version. */
 static void printUsage(void)
 {
-	/* PrintBuildStamp() already printed the title/version banner. */
+	NILogPrintf("A free replacement for the original Installer, that can uninstall too.\n");
+	NILogPrintf("https://github.com/ChuckyGang/NewInstall\n\n");
 	NILogPrintf("Usage:\n");
-	NILogPrintf("  NewInstall VERSION\n");
-	NILogPrintf("  NewInstall LIST\n");
-	NILogPrintf("  NewInstall INFO <package>\n");
-	NILogPrintf("  NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
-	NILogPrintf("  NewInstall VERIFY [REBUILDINDEX]\n");
-	NILogPrintf("  NewInstall CREATEANSWER <script|dir> [<outfile>]\n");
-	NILogPrintf("  NewInstall [SCRIPT] <script> [APPNAME <name>] [LANGUAGE <lang>] [DEFUSER <level>]\n");
-	NILogPrintf("                               (run an Installer-language script; real Installer keywords)\n");
+	NILogPrintf("  Installer                      window with the installed software\n");
+	NILogPrintf("  Installer ?                    this text\n");
+	NILogPrintf("  Installer [SCRIPT] <script or drawer> [APPNAME <name>] [LANGUAGE <language>]\n");
+	NILogPrintf("            [MINUSER <level>] [DEFUSER <level>] [LOGFILE <file>]\n");
+	NILogPrintf("            [NOPRETEND] [NOPRINT] [NOLOG]\n");
+	NILogPrintf("  Installer LIST\n");
+	NILogPrintf("  Installer INFO <package>\n");
+	NILogPrintf("  Installer UNINSTALL <package> [FORCE] [PRETEND]\n");
+	NILogPrintf("  Installer VERIFY [REBUILDINDEX]\n");
+	NILogPrintf("  Installer CREATEANSWER <script or drawer> [<file>]\n");
+	NILogPrintf("  Installer VERSION\n");
+	NILogPrintf("Names with spaces go in quotes: \"MUI 5.0\"\n");
+}
+
+static void WrongArgument(STRPTR what)
+{
+	NILogPrintf("Wrong argument: %s\n\n", (ULONG)what);
+	printUsage();
 }
 
 static BOOL IsArgSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
@@ -160,6 +173,38 @@ static BOOL NextWord(STRPTR *cursor, char *buf, ULONG bufSize)
 	return TRUE;
 }
 
+static BOOL WordEqCI(STRPTR a, STRPTR b);
+
+/* Keywords that take a value: KEYWORD=value is the same as KEYWORD value. */
+static BOOL TakesValue(STRPTR word)
+{
+	static const char *keys[] = { "SCRIPT", "APPNAME", "LANGUAGE", "MINUSER", "DEFUSER",
+		"USERLEVEL", "LOGFILE", 0 };
+	const char **k;
+	for (k = keys; *k; k++)
+		if (WordEqCI(word, (STRPTR)*k)) return TRUE;
+	return FALSE;
+}
+
+/* The next word, where a keyword may end at a '=' as well. */
+static BOOL NextKey(STRPTR *cursor, char *buf, ULONG bufSize)
+{
+	STRPTR p = *cursor;
+	char key[12];
+	ULONG i = 0;
+
+	while (IsArgSpace(*p)) p++;
+	while (p[i] && p[i] != '=' && i < sizeof(key) - 1) { key[i] = p[i]; i++; }
+	key[i] = '\0';
+	if (p[i] == '=' && TakesValue((STRPTR)key)) {
+		for (i = 0; key[i] && i < bufSize - 1; i++) buf[i] = key[i];
+		buf[i] = '\0';
+		*cursor = p + i + 1;
+		return TRUE;
+	}
+	return NextWord(cursor, buf, bufSize);
+}
+
 static BOOL WordEqCI(STRPTR a, STRPTR b)
 {
 	while (*a && *b) {
@@ -178,10 +223,8 @@ static BOOL WordEqCI(STRPTR a, STRPTR b)
  * that a stray `.manifest.partial` even means anything. That kind of
  * stop can't show a dialog itself (the process is just dead), so the
  * next best thing -- the next NewInstall launch -- checks for it.
- * Scoped to a bare `NewInstall` launch with no arguments (confirmed
- * with the user), not the general no-args-means-usage case being
- * replaced -- it runs BEFORE printUsage(), then usage still prints
- * after. Only NI_INCOMPLETE_PARTIAL entries are offered here (a
+ * Scoped to a launch without arguments, before the list of installed
+ * software is shown. Only NI_INCOMPLETE_PARTIAL entries are offered here (a
  * genuinely still-open, crash-interrupted install) -- an already-
  * NI_INCOMPLETE_ABORTED entry means the user was already asked and
  * explicitly chose not to roll back (or predates this feature), so
@@ -404,8 +447,17 @@ static void dispatch(STRPTR args)
 
 	PrintBuildStamp();
 
-	if (!NextWord(&cursor, word, sizeof(word))) {
+	if (!NextKey(&cursor, word, sizeof(word))) {
+		BOOL shown;
 		CheckIncompleteInstalls();
+		NILogConsole(FALSE);            /* the window says it all */
+		shown = CmdManage();
+		NILogConsole(TRUE);
+		if (!shown) printUsage();
+		return;
+	}
+
+	if (WordEqCI(word, (STRPTR)"?")) {
 		printUsage();
 		return;
 	}
@@ -419,7 +471,7 @@ static void dispatch(STRPTR args)
 		if (NextWord(&cursor, pkg, sizeof(pkg)))
 			CmdInfo(pkg);
 		else
-			NILogPrintf("Usage: NewInstall INFO <package>\n");
+			printUsage();
 	} else if (WordEqCI(word, (STRPTR)"UNINSTALL")) {
 		char pkg[NI_MAX_NAME];
 		if (NextWord(&cursor, pkg, sizeof(pkg))) {
@@ -430,10 +482,16 @@ static void dispatch(STRPTR args)
 					flags |= NIUF_FORCE;
 				else if (WordEqCI(opt, (STRPTR)"PRETEND"))
 					flags |= NIUF_DRYRUN;
+				else {
+					/* UNINSTALL MUI 5.0 without the quotes, for example:
+					 * better nothing than the wrong package */
+					WrongArgument((STRPTR)opt);
+					return;
+				}
 			}
 			CmdUninstall(pkg, flags);
 		} else {
-			NILogPrintf("Usage: NewInstall UNINSTALL <package> [FORCE] [PRETEND]\n");
+			printUsage();
 		}
 	} else if (WordEqCI(word, (STRPTR)"CREATEANSWER") || WordEqCI(word, (STRPTR)"RECORD")) {
 		char sp[NI_MAX_PATH], ap[NI_MAX_PATH];
@@ -475,6 +533,15 @@ static void dispatch(STRPTR args)
 				printUsage();
 				return;
 			}
+			{
+				BPTR lock = Lock((STRPTR)word, ACCESS_READ);
+				if (!lock) {
+					NILogPrintf("Cannot find script: %s\n\n", (ULONG)(STRPTR)word);
+					printUsage();
+					return;
+				}
+				UnLock(lock);
+			}
 			if (PathIsDir(word)) {
 				char found[NI_MAX_PATH];
 				if (FindInstallScriptInDir(word, found, sizeof(found))) {
@@ -487,7 +554,7 @@ static void dispatch(STRPTR args)
 					return;
 				}
 			}
-			while (NextWord(&cursor, w, sizeof(w))) {
+			while (NextKey(&cursor, w, sizeof(w))) {
 				if (WordEqCI(w, (STRPTR)"APPNAME"))
 					NextWord(&cursor, appName, sizeof(appName));
 				else if (WordEqCI(w, (STRPTR)"LANGUAGE"))
@@ -508,6 +575,10 @@ static void dispatch(STRPTR args)
 					char ap[NI_MAX_PATH];
 					if (NextWord(&cursor, ap, sizeof(ap))) AF_RequestCreate((STRPTR)ap);
 					else                                   AF_RequestCreate((STRPTR)0);
+				}
+				else {
+					WrongArgument((STRPTR)w);
+					return;
 				}
 			}
 			RunScript(word, appName[0] ? appName : NULL, language[0] ? language : NULL,

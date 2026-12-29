@@ -40,6 +40,8 @@ like reqtools). Built with the Bartman/Abyss ELF toolchain
 ## Usage
 
 ```
+NewInstall                                 window with the installed software
+NewInstall ?                               about, and all arguments
 NewInstall <script>                        run an Installer-language script
 NewInstall LIST                            table of installed packages
 NewInstall INFO <package>                  full manifest dump for one package
@@ -52,7 +54,7 @@ NewInstall VERSION
 The icon `icons/Installed Software.info` opens a list of the software
 NewInstall has installed, with an **Info...** and an **Uninstall...** button.
 Copy it wherever you like; it needs NewInstall as `C:Installer`. NewInstall
-started from Workbench without a script shows the same list.
+started without a script, from Workbench or a Shell, shows the same list.
 
 `<script>` is a real Installer-language script — the same LISP-like
 `(copyfiles ...)`/`(copylib ...)`/`(tooltype ...)`/`(startup ...)`/etc.

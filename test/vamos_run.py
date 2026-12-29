@@ -282,6 +282,21 @@ def main():
         if os.path.exists(os.path.join(libs, "both.library")): errs.append("the last owner did not delete the library")
         results.append(("big package, names with spaces, shared file", errs, [], out))
 
+    # arguments: `?' and wrong ones show the usage and do nothing
+    if True:
+        errs = []
+        good = "sys:scripts/" + "hello/hello.install"
+        for args, want in ((["?"], None), (["sys:no-such-script"], "Cannot find script: sys:no-such-script"),
+                           (["SCRIPT"], None), (["UNINSTALL"], None),
+                           (["UNINSTALL", "MUI", "5.0"], "Wrong argument: 5.0"),
+                           ([good, "NONSENSE"], "Wrong argument: NONSENSE")):
+            rc, out = run(args)
+            if "Usage:" not in out: errs.append(" ".join(args) + ": no usage")
+            if want and want not in out: errs.append(" ".join(args) + ": not told what is wrong")
+        rc, out = run(["SCRIPT=" + good, "APPNAME=Equals", "NOPRINT"])
+        if "Usage:" in out or "Installing Equals..." not in out: errs.append("KEYWORD=value is not understood")
+        results.append(("arguments", errs, [], out))
+
     # directory argument: installer given a DIRECTORY finds the install script
     # inside it (extensionless + looks-like-a-script), skipping decoys.
     if True:
