@@ -56,6 +56,13 @@ project's own parser (`src/cli/`), not adapted from any other Installer
 implementation. See `docs/NIAPI.md` if you're calling the library
 directly instead of going through the script language.
 
+An installation runs in one window that is laid out like the one of the
+original Installer: the same pages, buttons, questions and progress
+display, in the screen's own font. The arguments and tooltypes of the
+original work too (`APPNAME`, `MINUSER`, `DEFUSER`, `NOPRETEND`,
+`NOPRINT`, `NOLOG` ...). If the window cannot be opened, plain
+requesters and the Shell are used instead.
+
 `UNINSTALL FORCE` also deletes files whose on-disk content no longer
 matches what was recorded at install time (normally left in place and
 reported as "modified", so a hand-edited config file isn't silently
@@ -99,6 +106,7 @@ Same two-path pattern as BartTemp:
 ```
 src/lib/    newinstall.library -- all tracking logic lives here
 src/cli/    NewInstall CLI -- thin client, calls src/lib/niapi.h only
+            (ui.c is the installation window)
 support/    CRT0/libc stand-ins + the library's romtag/jump-table asm
 docs/       MANIFEST-FORMAT.md (on-disk format), NIAPI.md (library API)
 test/       fs-uae boot config, hand-written sample manifests/scripts

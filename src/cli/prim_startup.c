@@ -34,6 +34,7 @@
 
 #include "eval.h"
 #include "../lib/niapi.h"
+#include "ui.h"
 
 #define STARTUP_TARGET "S:User-Startup"
 #define BOOT_STARTUP_SEQUENCE "S:Startup-Sequence"
@@ -302,7 +303,10 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 	{
 		STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 		if (prompt) {
-			LONG gadget = ShowStartupConfirm(prompt);
+			/* UI_ABORT/OK/SKIP are 0/1/2, like the requester's gadgets */
+			LONG gadget = UI_IsOpen()
+				? UI_Confirm(prompt, FindKeywordArg(ctx, call, (STRPTR)"help"), (STRPTR)"Proceed")
+				: ShowStartupConfirm(prompt);
 			if (gadget == 0) {
 				/* Abort: same rollback-prompt path as an explicit
 				 * (abort) or a dialog's own Abort gadget -- see
@@ -318,6 +322,11 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 				return marker;
 			}
 		}
+	}
+
+	if (Pretending(ctx, call)) {
+		ctx->lastFailed = FALSE;
+		return marker;
 	}
 
 	EnsureUserStartupIsSourced();

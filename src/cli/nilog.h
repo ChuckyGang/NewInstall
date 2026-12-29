@@ -21,6 +21,14 @@
  * FALSE (and logs nothing) if the directory cannot be created. */
 BOOL NILogOpen(STRPTR tag);
 VOID NILogClose(VOID);
+/* Where the open log goes on to: a file is the default; NONE closes and
+ * removes it, PRINTER replaces it by PRT:. */
+VOID NILogNone(VOID);
+VOID NILogPrinter(VOID);
+/* FALSE keeps NILogPrintf() out of the console (a Workbench start, where the
+ * installation window says it all); the log gets everything regardless. */
+VOID NILogConsole(BOOL on);
+BOOL NILogConsoleOn(VOID);
 /* Console (if any) + log. */
 VOID NILogPrintf(STRPTR fmt, ...);
 /* Log only - answers, decisions, anything the console already showed

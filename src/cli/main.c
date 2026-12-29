@@ -27,6 +27,7 @@
 #include "../version.h"
 #include "nilog.h"
 #include "answerfile.h"
+#include "runscript.h"
 
 struct ExecBase *SysBase;
 struct DosLibrary *DOSBase;
@@ -40,7 +41,6 @@ extern void CmdList(void);
 extern void CmdInfo(STRPTR pkgName);
 extern void CmdUninstall(STRPTR pkgName, ULONG flags);
 extern void CmdVerify(BOOL rebuildIndex);
-extern void RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLevel);
 
 static void printVersion(void)
 {
@@ -491,8 +491,16 @@ static void dispatch(STRPTR args)
 					NextWord(&cursor, appName, sizeof(appName));
 				else if (WordEqCI(w, (STRPTR)"LANGUAGE"))
 					NextWord(&cursor, language, sizeof(language));
-				else if (WordEqCI(w, (STRPTR)"DEFUSER") || WordEqCI(w, (STRPTR)"MINUSER") || WordEqCI(w, (STRPTR)"USERLEVEL"))
+				else if (WordEqCI(w, (STRPTR)"DEFUSER") || WordEqCI(w, (STRPTR)"USERLEVEL"))
 					NextWord(&cursor, userLevel, sizeof(userLevel));
+				else if (WordEqCI(w, (STRPTR)"MINUSER")) {
+					char min[16];
+					if (NextWord(&cursor, min, sizeof(min)))
+						runOptions.minLevel = ParseUserLevel((STRPTR)min);
+				}
+				else if (WordEqCI(w, (STRPTR)"NOPRETEND")) runOptions.noPretend = TRUE;
+				else if (WordEqCI(w, (STRPTR)"NOPRINT"))   runOptions.noPrint = TRUE;
+				else if (WordEqCI(w, (STRPTR)"NOLOG"))     runOptions.noLog = TRUE;
 				else if (WordEqCI(w, (STRPTR)"LOGFILE"))
 					NextWord(&cursor, w, sizeof(w));        /* we always log, see nilog.h */
 				else if (WordEqCI(w, (STRPTR)"CREATEANSWER") || WordEqCI(w, (STRPTR)"RECORD")) {
@@ -500,7 +508,6 @@ static void dispatch(STRPTR args)
 					if (NextWord(&cursor, ap, sizeof(ap))) AF_RequestCreate((STRPTR)ap);
 					else                                   AF_RequestCreate((STRPTR)0);
 				}
-				/* NOLOG / NOPRETEND / NOPRINT: accepted, nothing to do */
 			}
 			RunScript(word, appName[0] ? appName : NULL, language[0] ? language : NULL,
 				userLevel[0] ? userLevel : NULL);
@@ -540,6 +547,13 @@ static ULONG g_workerDoneSig;
  * (NILogPrintf() to it silently goes nowhere), so this opens one explicitly --
  * otherwise a real double-click "worked" internally but still looked
  * exactly like doing nothing, which is what was actually reported. */
+/* PRETEND=FALSE, LOG=FALSE: the choice is not offered */
+static BOOL ToolTypeFalse(struct Library *IconBase, struct DiskObject *o, STRPTR name)
+{
+	STRPTR v = FindToolType((STRPTR *)o->do_ToolTypes, name);
+	return v && WordEqCI(v, (STRPTR)"FALSE");
+}
+
 static void RunFromWorkbench(struct WBStartup *wb)
 {
 	char path[NI_MAX_PATH];
@@ -564,12 +578,13 @@ static void RunFromWorkbench(struct WBStartup *wb)
 	 * though this process exits right after anyway). */
 	me->pr_WindowPtr = NULL;
 
-	/* /CLOSE gives the window a real close gadget -- there was no way to
-	 * dismiss it otherwise, only the "press RETURN" prompt at the very
-	 * end. Clicking it makes the next Read() on this filehandle fail,
-	 * which is checked below and (for the final wait) in prim_ask.c's
-	 * ReadConsoleLine for the mid-script ask* case. */
-	con = Open((STRPTR)"CON:20/20/640/200/NewInstall/CLOSE", MODE_NEWFILE);
+	/* Everything is shown in the installation window (ui.c).  The console
+	 * is for commands a script runs, and for NewInstall itself only when
+	 * that window can't be opened: /AUTO keeps it closed until something is
+	 * written, /WAIT leaves it readable afterwards until it is closed. */
+	NILogConsole(FALSE);
+	runOptions.fromIcon = TRUE;
+	con = Open((STRPTR)"CON:20/20/600/150/NewInstall/AUTO/CLOSE/WAIT", MODE_NEWFILE);
 	if (con) {
 		SelectOutput(con);
 		SelectInput(con);
@@ -611,7 +626,11 @@ static void RunFromWorkbench(struct WBStartup *wb)
 
 				appName = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"APPNAME");
 				language = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"LANGUAGE");
-				userLevel = defUser ? defUser : minUser;
+				userLevel = defUser;
+				runOptions.minLevel = ParseUserLevel(minUser);
+				runOptions.noPretend = ToolTypeFalse(IconBase, diskObj, (STRPTR)"PRETEND");
+				runOptions.noPrint = FindToolType((STRPTR *)diskObj->do_ToolTypes, (STRPTR)"NOPRINT") != NULL;
+				runOptions.noLog = ToolTypeFalse(IconBase, diskObj, (STRPTR)"LOG");
 
 				if (script) {
 					/* wa_Lock is ALREADY a lock on the directory
@@ -652,17 +671,13 @@ static void RunFromWorkbench(struct WBStartup *wb)
 
 		RunScript((STRPTR)path, appName, language, userLevel);
 	} else {
+		NILogConsole(TRUE);
+		PrintBuildStamp();
 		printVersion();
 	}
 
-	if (con) {
-		NILogPrintf("\nPress RETURN to close this window.\n");
-		{
-			char buf[8];
-			Read(con, buf, sizeof(buf));
-		}
+	if (con)
 		Close(con);
-	}
 
 	me->pr_WindowPtr = savedWindowPtr;
 }

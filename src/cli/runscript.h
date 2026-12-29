@@ -19,6 +19,16 @@
  * auto-detected locale/"english" for language, "0"/NOVICE for
  * userLevel, "" for appName -- matching a plain CLI-argument launch,
  * which has no icon to read ToolTypes from at all). */
+struct RunOptions {
+	LONG minLevel;       /* MINUSER, 0..2 */
+	BOOL noPretend, noPrint, noLog;
+	BOOL fromIcon;       /* the window is titled with the script name alone */
+};
+extern struct RunOptions runOptions;
+
+/* "NOVICE"/"AVERAGE"/"EXPERT" -> 0..2 (anything else: 0) */
+LONG ParseUserLevel(STRPTR s);
+
 VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLevel);
 
 #endif /* RUNSCRIPT_H */

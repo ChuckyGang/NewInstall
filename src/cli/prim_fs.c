@@ -38,6 +38,7 @@
 #include "hunkscan.h"
 #include "../lib/niapi.h"
 #include "nilog.h"
+#include "ui.h"
 
 #define COPY_BUF_SIZE 4096
 
@@ -98,6 +99,17 @@ static VOID MaybeNoteNoSubfolder(struct EvalCtx *ctx, STRPTR destDir)
 	}
 
 	NILogPrintf("Note: this places files directly into %s -- no new subdirectory created.\n", (ULONG)destDir);
+
+	if (UI_IsOpen()) {
+		char text[NI_MAX_PATH + 100];
+		ULONG n = 0;
+		for (s = (STRPTR)"The files go directly into\n"; *s; ) text[n++] = *s++;
+		for (s = destDir; *s && n < sizeof(text) - 60; ) text[n++] = *s++;
+		for (s = (STRPTR)"\n\nNo new drawer is made for them there."; *s; ) text[n++] = *s++;
+		text[n] = '\0';
+		UI_Notice((STRPTR)"Please note...", (STRPTR)text);
+		return;
+	}
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 	if (IntuitionBase) {
@@ -214,6 +226,8 @@ static BPTR CreateDirNoReq(STRPTR path)
  * use?) -- found needed via a real AmiSSL re-install run reporting
  * "lots of copy failed" with no further clue, on a destination already
  * populated by an earlier run of the same script. */
+static LONG lastCopyErr;
+
 static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksumOut, LONG *errOut)
 {
 	BPTR in, out;
@@ -228,14 +242,24 @@ static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksum
 
 	in = Open(src, MODE_OLDFILE);
 	if (!in) {
-		*errOut = IoErr();
+		lastCopyErr = *errOut = IoErr();
 		RestoreVolumeRequests(savedWindowPtr);
 		return FALSE;
+	}
+	if (UI_IsOpen()) {
+		char drawer[NI_MAX_PATH];
+		ULONG k;
+		for (k = 0; dst[k] && k < sizeof(drawer) - 1; k++) drawer[k] = dst[k];
+		drawer[k] = '\0';
+		*(char *)PathPart((STRPTR)drawer) = '\0';
+		Seek(in, 0, OFFSET_END);
+		n = Seek(in, 0, OFFSET_BEGINNING);
+		UI_CopyFile(FilePart(src), (STRPTR)drawer, n > 0 ? (ULONG)n : 0);
 	}
 
 	out = Open(dst, MODE_NEWFILE);
 	if (!out) {
-		*errOut = IoErr();
+		lastCopyErr = *errOut = IoErr();
 		Close(in);
 		RestoreVolumeRequests(savedWindowPtr);
 		return FALSE;
@@ -259,6 +283,11 @@ static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksum
 		total += (ULONG)n;
 		for (i = 0; i < n; i++)
 			sum = ((sum << 1) | (sum >> 31)) ^ buf[i]; /* simple rotating checksum, not a real CRC */
+		if (!UI_CopyTick((ULONG)n)) {
+			*errOut = ERROR_BREAK;
+			ok = FALSE;
+			break;
+		}
 	}
 	if (n < 0) {
 		*errOut = IoErr();
@@ -268,7 +297,10 @@ static BOOL CopyFileReal(STRPTR src, STRPTR dst, ULONG *sizeOut, ULONG *checksum
 	FreeMem(buf, COPY_BUF_SIZE);
 	Close(in);
 	Close(out);
+	if (*errOut == ERROR_BREAK)
+		DeleteFile(dst);           /* half a file, and not on record */
 	RestoreVolumeRequests(savedWindowPtr);
+	lastCopyErr = *errOut;
 
 	if (ok) {
 		*sizeOut = total;
@@ -490,9 +522,32 @@ static STRPTR ResolveDestPath(struct EvalCtx *ctx, STRPTR destDir, STRPTR src, S
 static VOID CopyFailed(struct EvalCtx *ctx, STRPTR what)
 {
 	ctx->lastFailed = TRUE;
+	if (ctx->done)
+		return;
+	if (!UI_Poll()) {                  /* stopped by the user, not a failure */
+		NILogPrintf("Install aborted by the user.\n");
+		AbortByUser(ctx);
+		return;
+	}
 	if (ctx->copyNoFail || ctx->trapDepth > 0)
 		return;
 	NILogPrintf("Install aborted: %s\n", (ULONG)what);
+	UI_CopyEnd();
+	if (UI_IsOpen()) {
+		char text[NI_MAX_PATH + 160], reason[84];
+		ULONG n = 0;
+		STRPTR p;
+		for (p = (STRPTR)"Can't copy \""; *p; ) text[n++] = *p++;
+		for (p = what; *p && n < NI_MAX_PATH; ) text[n++] = *p++;
+		text[n++] = '"';
+		if (lastCopyErr && Fault(lastCopyErr, (STRPTR)"", (STRPTR)reason, sizeof(reason))) {
+			for (p = (STRPTR)"\n\nDOS Error Type: "; *p; ) text[n++] = *p++;
+			for (p = (STRPTR)reason; *p == ':' || *p == ' '; ) p++;
+			while (*p && n < sizeof(text) - 1) text[n++] = *p++;
+		}
+		text[n] = '\0';
+		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", (STRPTR)text);
+	}
 	ctx->done = TRUE;
 	ctx->success = FALSE;
 }
@@ -528,7 +583,23 @@ static BOOL CopyIsNoFail(struct SExpr *call)
 	return FALSE;
 }
 
-static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOOL wantInfos)
+/* The entries shown on the last copyfiles confirmation page, and whether they
+ * were left checked there. */
+#define PICK_MAX 32
+static char  pickName[PICK_MAX][108];
+static UBYTE pickOn[PICK_MAX];
+static UWORD pickCount;
+
+static BOOL Deselected(STRPTR name)
+{
+	UWORD i;
+	for (i = 0; i < pickCount; i++)
+		if (!pickOn[i] && StrEqCI((STRPTR)pickName[i], name))
+			return TRUE;
+	return FALSE;
+}
+
+static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOOL wantInfos, BOOL top)
 {
 	BPTR srcLock;
 	BPTR destLock;
@@ -558,6 +629,7 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
+		lastCopyErr = IoErr();
 		NILogPrintf("copyfiles (all) failed: cannot open source directory %s\n", (ULONG)srcDir);
 		CopyFailed(ctx, srcDir);
 		return;
@@ -570,10 +642,13 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 	}
 
 	if (Examine(srcLock, fib)) {
-		while (ExNext(srcLock, fib)) {
+		while (!ctx->done && ExNext(srcLock, fib)) {
 			char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
 			ULONG pos;
 			STRPTR p;
+
+			if (top && Deselected(fib->fib_FileName))
+				continue;
 
 			pos = 0;
 			for (p = srcDir; *p && pos < NI_MAX_PATH - 1;) srcPath[pos++] = *p++;
@@ -590,7 +665,7 @@ static VOID CopyAllFiles(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir, BOO
 			dstPath[pos] = '\0';
 
 			if (fib->fib_DirEntryType > 0) {
-				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos);
+				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos, FALSE);
 			} else {
 				ULONG size, checksum;
 				LONG err;
@@ -698,6 +773,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 
 	srcLock = Lock(srcDir, ACCESS_READ);
 	if (!srcLock) {
+		lastCopyErr = IoErr();
 		NILogPrintf("copyfiles (pattern) failed: cannot open source directory %s\n", (ULONG)srcDir);
 		CopyFailed(ctx, srcDir);
 		return;
@@ -710,7 +786,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 	}
 
 	if (Examine(srcLock, fib)) {
-		while (ExNext(srcLock, fib)) {
+		while (!ctx->done && ExNext(srcLock, fib)) {
 			BOOL isDir = fib->fib_DirEntryType > 0;
 			char srcPath[NI_MAX_PATH], dstPath[NI_MAX_PATH];
 			ULONG pos;
@@ -719,6 +795,8 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 			if (filesOnly && isDir)
 				continue;
 			if (!MatchPatternNoCase((STRPTR)patBuf, fib->fib_FileName))
+				continue;
+			if (Deselected(fib->fib_FileName))
 				continue;
 
 			pos = 0;
@@ -736,7 +814,7 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
 			dstPath[pos] = '\0';
 
 			if (isDir) {
-				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos);
+				CopyAllFiles(ctx, (STRPTR)srcPath, (STRPTR)dstPath, wantInfos, FALSE);
 			} else {
 				ULONG size, checksum;
 				LONG err;
@@ -788,7 +866,147 @@ static VOID CopyPatternMatch(struct EvalCtx *ctx, STRPTR srcDir, STRPTR destDir,
  * Abort, ctx->done/ctx->success are set directly (same convention as
  * every other Abort gadget in this codebase), so the caller only needs
  * to bail out on FALSE, not distinguish Abort from Skip itself. */
-static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call)
+static UBYTE UpperC(char c) { return (UBYTE)((c >= 'a' && c <= 'z') ? c - 32 : c); }
+
+/* Total size of what (all)/(pattern) is going to copy, for the progress bar.
+ * With list set, also notes the entries for the confirmation page. */
+static ULONG ScanSource(STRPTR dir, STRPTR pattern, BOOL filesOnly, BOOL list)
+{
+	struct FileInfoBlock *fib = AllocMem(sizeof(struct FileInfoBlock), MEMF_CLEAR);
+	APTR saved;
+	BPTR lock;
+	ULONG total = 0;
+	char pat[160];
+
+	if (!fib)
+		return 0;
+	if (pattern && ParsePatternNoCase(pattern, (UBYTE *)pat, sizeof(pat)) < 0)
+		pattern = NULL;
+	SuppressVolumeRequests(&saved);
+	lock = Lock(dir, ACCESS_READ);
+	if (lock) {
+		if (Examine(lock, fib))
+			while (ExNext(lock, fib)) {
+				STRPTR name = fib->fib_FileName;
+				BOOL isDir = fib->fib_DirEntryType > 0;
+				if ((filesOnly && isDir) || (pattern && !MatchPatternNoCase((STRPTR)pat, name)))
+					continue;
+				if (list && pickCount < PICK_MAX) {
+					UWORD at = pickCount++, k;
+					/* keep them sorted */
+					while (at > 0) {
+						STRPTR a = (STRPTR)pickName[at - 1], b = name;
+						while (*a && UpperC(*a) == UpperC(*b)) { a++; b++; }
+						if (UpperC(*a) <= UpperC(*b)) break;
+						CopyMem(pickName[at - 1], pickName[at], sizeof(pickName[0]));
+						at--;
+					}
+					for (k = 0; name[k] && k < sizeof(pickName[0]) - 1; k++) pickName[at][k] = name[k];
+					pickName[at][k] = '\0';
+					pickOn[pickCount - 1] = TRUE;
+				}
+				if (!list && isDir) {
+					char sub[NI_MAX_PATH];
+					ULONG k;
+					for (k = 0; dir[k] && k < sizeof(sub) - 1; k++) sub[k] = dir[k];
+					sub[k] = '\0';
+					if (AddPart((STRPTR)sub, name, sizeof(sub)))
+						total += ScanSource((STRPTR)sub, NULL, FALSE, FALSE);
+				} else if (!isDir)
+					total += (ULONG)fib->fib_Size;
+			}
+		UnLock(lock);
+	}
+	RestoreVolumeRequests(saved);
+	FreeMem(fib, sizeof(struct FileInfoBlock));
+	return total;
+}
+
+static ULONG AddStr(char *out, ULONG pos, ULONG size, STRPTR s)
+{
+	while (*s && pos < size - 1) out[pos++] = *s++;
+	out[pos] = '\0';
+	return pos;
+}
+
+static ULONG AddVersion(struct EvalCtx *ctx, char *out, ULONG pos, ULONG size, LONG v)
+{
+	pos = AddStr(out, pos, size, FormatNumber(ctx->arena, (LONG)((ULONG)v >> 16)));
+	pos = AddStr(out, pos, size, (STRPTR)".");
+	return AddStr(out, pos, size, FormatNumber(ctx->arena, v & 0xFFFF));
+}
+
+/* The confirmation in the installation window; *dest is changed if the user
+ * picked another drawer.  Returns like ConfirmCopyOp(). */
+static BOOL ConfirmInWindow(struct EvalCtx *ctx, struct SExpr *call, STRPTR prompt, BOOL lib,
+	STRPTR src, STRPTR newname, STRPTR *dest)
+{
+	STRPTR help = FindKeywordArg(ctx, call, (STRPTR)"help");
+	LONG r;
+
+	if (lib) {
+		char *text = ArenaAlloc(ctx->arena, 1400);
+		char inst[NI_MAX_PATH];
+		ULONG n;
+		LONG v;
+		if (!text)
+			return TRUE;
+		n = AddStr(text, 0, 1000, prompt);
+		n = AddStr(text, n, 1400, (STRPTR)"\n\nVersion to install: ");
+		n = AddVersion(ctx, text, n, 1400, GetFileVersionFromDisk(src));
+		AddStr(inst, 0, sizeof(inst), *dest);
+		AddPart((STRPTR)inst, newname ? newname : FilePart(src), sizeof(inst));
+		v = GetFileVersionFromDisk((STRPTR)inst);
+		if (v) {
+			n = AddStr(text, n, 1400, (STRPTR)"\nVersion currently installed: ");
+			n = AddVersion(ctx, text, n, 1400, v);
+		} else
+			n = AddStr(text, n, 1400, (STRPTR)"\nThere is no currently installed version.");
+		n = AddStr(text, n, 1400, (STRPTR)"\n\nDestination Drawer to Copy to:\n");
+		AddStr(text, n, 1400, *dest);
+		r = UI_Confirm((STRPTR)text, help, (STRPTR)"Proceed with Copy");
+	} else {
+		STRPTR names[PICK_MAX];
+		UBYTE one = TRUE;
+		char *path = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+		UWORD i;
+		if (!path)
+			return TRUE;
+		AddStr(path, 0, NI_MAX_PATH, *dest);
+		if (FindFlag(call, (STRPTR)"all") || FindKeywordArg(ctx, call, (STRPTR)"pattern")) {
+			ScanSource(src, FindFlag(call, (STRPTR)"all") ? NULL : FindKeywordArg(ctx, call, (STRPTR)"pattern"),
+				FindFlag(call, (STRPTR)"files"), TRUE);
+			for (i = 0; i < pickCount; i++) names[i] = (STRPTR)pickName[i];
+			r = UI_ConfirmCopy(prompt, help, names, pickOn, pickCount, path, NI_MAX_PATH);
+		} else {
+			names[0] = src;
+			r = UI_ConfirmCopy(prompt, help, names, &one, 1, path, NI_MAX_PATH);
+			if (r == UI_OK && !one)
+				r = UI_SKIP;
+		}
+		if (r == UI_OK)
+			*dest = (STRPTR)path;
+	}
+	NILogOnly("[confirm] %s -> %s\n", (ULONG)prompt,
+		(ULONG)(STRPTR)(r == UI_ABORT ? "Abort" : r == UI_SKIP ? "Skip" : "Proceed"));
+	if (r == UI_ABORT)
+		AbortByUser(ctx);
+	return r == UI_OK || r == UI_FAILED;
+}
+
+static BOOL SourceExists(STRPTR src)
+{
+	APTR saved;
+	BPTR lock;
+	SuppressVolumeRequests(&saved);
+	lock = Lock(src, ACCESS_READ);
+	if (lock) UnLock(lock);
+	RestoreVolumeRequests(saved);
+	return lock != 0;
+}
+
+static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call, BOOL lib,
+	STRPTR src, STRPTR newname, STRPTR *dest)
 {
 	STRPTR prompt;
 	struct Library *IntuitionBase;
@@ -812,6 +1030,11 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call)
 	prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 	if (!prompt)
 		return TRUE;
+	/* nothing to ask about if it is not there: the copy reports that */
+	if (UI_IsOpen() && !SourceExists(src))
+		return TRUE;
+	if (UI_IsOpen())
+		return ConfirmInWindow(ctx, call, prompt, lib, src, newname, dest);
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 	if (!IntuitionBase)
@@ -840,6 +1063,24 @@ static BOOL ConfirmCopyOp(struct EvalCtx *ctx, struct SExpr *call)
 	return gadget == 1;
 }
 
+static ULONG FileSize(STRPTR path)
+{
+	LONG n = 0;
+	BPTR fh;
+	APTR saved;
+	if (!UI_IsOpen())
+		return 0;
+	SuppressVolumeRequests(&saved);
+	fh = Open(path, MODE_OLDFILE);
+	if (fh) {
+		Seek(fh, 0, OFFSET_END);
+		n = Seek(fh, 0, OFFSET_BEGINNING);
+		Close(fh);
+	}
+	RestoreVolumeRequests(saved);
+	return n > 0 ? (ULONG)n : 0;
+}
+
 STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR src = FindKeywordArg(ctx, call, (STRPTR)"source");
@@ -860,7 +1101,12 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 		CopyFailed(ctx, destDir);
 		return (STRPTR)"";
 	}
-	if (!ConfirmCopyOp(ctx, call)) {
+	pickCount = 0;
+	if (!ConfirmCopyOp(ctx, call, FALSE, src, newname, &destDir)) {
+		ctx->lastFailed = FALSE;
+		return destDir;
+	}
+	if (Pretending(ctx, call)) {
 		ctx->lastFailed = FALSE;
 		return destDir;
 	}
@@ -869,13 +1115,17 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 
 	if (FindFlag(call, (STRPTR)"all")) {
 		ctx->lastFailed = FALSE;
-		CopyAllFiles(ctx, src, destDir, wantInfos);
+		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, NULL, FALSE, FALSE));
+		CopyAllFiles(ctx, src, destDir, wantInfos, TRUE);
+		UI_CopyEnd();
 		return destDir;
 	}
 
 	if (pattern) {
 		ctx->lastFailed = FALSE;
+		if (UI_IsOpen()) UI_CopyBegin(ScanSource(src, pattern, FindFlag(call, (STRPTR)"files"), FALSE));
 		CopyPatternMatch(ctx, src, destDir, pattern, FindFlag(call, (STRPTR)"files"), wantInfos);
+		UI_CopyEnd();
 		return destDir;
 	}
 
@@ -883,7 +1133,11 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 
 	{
 		LONG err;
-		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
+		BOOL copied;
+		UI_CopyBegin(FileSize(src));
+		copied = CopyFileReal(src, dst, &size, &checksum, &err);
+		UI_CopyEnd();
+		if (!copied) {
 			NILogPrintf("copyfiles failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
 			CopyFailed(ctx, src);
 			return (STRPTR)"";
@@ -927,7 +1181,12 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		CopyFailed(ctx, destDir);
 		return (STRPTR)"";
 	}
-	if (!ConfirmCopyOp(ctx, call)) {
+	pickCount = 0;
+	if (!ConfirmCopyOp(ctx, call, TRUE, src, newname, &destDir)) {
+		ctx->lastFailed = FALSE;
+		return destDir;
+	}
+	if (Pretending(ctx, call)) {
 		ctx->lastFailed = FALSE;
 		return destDir;
 	}
@@ -951,7 +1210,11 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 
 	{
 		LONG err;
-		if (!CopyFileReal(src, dst, &size, &checksum, &err)) {
+		BOOL copied;
+		UI_CopyBegin(FileSize(src));
+		copied = CopyFileReal(src, dst, &size, &checksum, &err);
+		UI_CopyEnd();
+		if (!copied) {
 			NILogPrintf("copylib failed: %s -> %s (DOS error %ld)\n", (ULONG)src, (ULONG)dst, err);
 			CopyFailed(ctx, src);
 			return (STRPTR)"";

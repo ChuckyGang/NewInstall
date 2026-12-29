@@ -90,6 +90,17 @@ struct EvalCtx {
 	 * rather than fully understood from the guide text alone, which
 	 * doesn't document this nuance explicitly. */
 	ULONG foreachDepth;
+
+	/* The startup screens (user level, installation options).  A script
+	 * with a (welcome) statement gets them when that is reached, any other
+	 * before its first statement -- see StartupScreens(), runscript.c. */
+	BOOL welcomePending;
+	LONG defLevel, minLevel;
+
+	/* "Pretend to Install": statements that change something are only
+	 * logged, unless they carry (safe). */
+	BOOL pretend;
+	BOOL touched;      /* something may have been changed */
 };
 
 typedef STRPTR (*PrimHandler)(struct EvalCtx *ctx, struct SExpr *call);
@@ -124,6 +135,15 @@ STRPTR FindKeywordArg(struct EvalCtx *ctx, struct SExpr *call, STRPTR keyword);
  * which FindKeywordArg can never match (it requires nchild >= 2). Just
  * TRUE/FALSE for whether the flag is present at all. */
 BOOL FindFlag(struct SExpr *call, STRPTR keyword);
+
+/* Shows the startup screens; FALSE if the user aborted (ctx->done is set). */
+BOOL StartupScreens(struct EvalCtx *ctx, STRPTR welcome);
+
+/* TRUE (and logged) if this call must not change anything now. */
+BOOL Pretending(struct EvalCtx *ctx, struct SExpr *call);
+
+/* What a dialog's Abort does. */
+VOID AbortByUser(struct EvalCtx *ctx);
 
 /* Arena-allocated decimal/8-digit-hex string formatting, shared by
  * prim_query.c's getsize/getdiskspace/getsum and anywhere else a

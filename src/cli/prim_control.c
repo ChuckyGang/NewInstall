@@ -41,6 +41,7 @@
 #include "eval.h"
 #include "../lib/niapi.h"
 #include "nilog.h"
+#include "ui.h"
 
 /* Generous but finite loop bound for while/until/foreach -- a script
  * bug (or a condition that can never become false) hangs the interpreter
@@ -64,6 +65,12 @@ STRPTR PrimComplete(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR pct = (call->nchild >= 2) ? Eval(ctx, call->u.children[1]) : (STRPTR)"";
 	if (pct[0])   /* a bare (complete) has nothing to report */
 		NILogPrintf("%s%% complete\n", (ULONG)pct);
+	if (pct[0] >= '0' && pct[0] <= '9') {
+		LONG n = 0;
+		STRPTR p;
+		for (p = pct; *p >= '0' && *p <= '9' && n < 100; p++) n = n * 10 + (*p - '0');
+		UI_SetPercent(n > 100 ? 100 : n);
+	}
 	Flush(Output());
 	return (STRPTR)"";
 }
@@ -154,6 +161,8 @@ STRPTR PrimAbort(struct EvalCtx *ctx, struct SExpr *call)
 	msg = (buf && pos) ? (STRPTR)buf : (STRPTR)"aborted";
 
 	NILogPrintf("Install aborted: %s\n", (ULONG)msg);
+	if (buf && pos)
+		UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", msg);
 	ctx->done = TRUE;
 	ctx->success = FALSE;
 	return (STRPTR)"";
@@ -202,6 +211,10 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 		    child->u.children[0]->type == SX_SYMBOL &&
 		    StrEq(child->u.children[0]->u.text, (STRPTR)"all"))
 			continue; /* the (all) flag itself, not message text */
+		if (child->type == SX_LIST && child->nchild >= 1 &&
+		    child->u.children[0]->type == SX_SYMBOL &&
+		    StrEq(child->u.children[0]->u.text, (STRPTR)"help"))
+			continue; /* goes behind the Help button */
 		s = Eval(ctx, child);
 		while (*s && pos < 2047)
 			buf[pos++] = *s++;
@@ -209,6 +222,13 @@ STRPTR PrimMessage(struct EvalCtx *ctx, struct SExpr *call)
 	if (buf)
 		buf[pos] = '\0';
 	msg = buf ? (STRPTR)buf : (STRPTR)"";
+
+	if (UI_IsOpen()) {
+		NILogPrintf("%s\n", (ULONG)msg);
+		if (UI_Message(msg, FindKeywordArg(ctx, call, (STRPTR)"help")) == UI_ABORT)
+			AbortByUser(ctx);
+		return msg;
+	}
 
 	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 
@@ -511,40 +531,53 @@ STRPTR PrimTrap(struct EvalCtx *ctx, struct SExpr *call)
 	return result;
 }
 
-/* Per the real, public Installer.guide's "s_welcome" node: "(welcome
- * <string> <string> ...) ... The string arguments are prepended to the
- * standard help text for whichever of the two initial displays appears
- * first." Real Installer's "standard display" is a NOVICE/AVERAGE/
- * EXPERT mode-selection startup screen this interpreter doesn't
- * implement (it always prompts, regardless of @user-level) -- so the
- * only meaningful behavior left is printing whatever custom text was
- * given, if any (matching real scripts that call `(welcome #sometext)`
- * expecting that text to actually be shown, e.g. ClassAct2Demo's own
- * `(welcome #welcome)`). A bare `(welcome)` (AmiSSL, ToolManager both
- * call it this way, typically right after an explicit `(message ...)`
- * already showed the real welcome text) is a silent no-op -- printing
- * anything extra here would just be redundant noise. Previously
- * entirely unregistered, printing a real "Unknown primitive: welcome"
- * line on every script that calls it (which per the corpus survey is
- * nearly all of them). */
+/* (welcome <string> ...) -- per the guide's "s_welcome" node: the startup
+ * screens wait until this is reached, so a script can run code before them,
+ * and its text goes on whichever of them comes first.  A later (welcome)
+ * has nothing left to show. */
 STRPTR PrimWelcome(struct EvalCtx *ctx, struct SExpr *call)
 {
+	char *buf = ArenaAlloc(ctx->arena, 2048);
+	ULONG pos = 0;
 	UWORD i;
+
+	if (!buf)
+		return (STRPTR)"";
 	for (i = 1; i < call->nchild; i++) {
-		STRPTR msg = Eval(ctx, call->u.children[i]);
-		NILogPrintf("%s\n", (ULONG)msg);
+		STRPTR s = Eval(ctx, call->u.children[i]);
+		while (*s && pos < 2047)
+			buf[pos++] = *s++;
 	}
-	if (call->nchild > 1)
+	buf[pos] = '\0';
+	if (pos) {
+		NILogPrintf("%s\n", (ULONG)buf);
 		Flush(Output());
+	}
+	if (ctx->welcomePending) {
+		ctx->welcomePending = FALSE;
+		StartupScreens(ctx, (STRPTR)buf);
+	}
 	return (STRPTR)"";
 }
 
 STRPTR PrimWorking(struct EvalCtx *ctx, struct SExpr *call)
 {
-	STRPTR msg = (call->nchild >= 2) ? Eval(ctx, call->u.children[1]) : (STRPTR)"";
-	NILogPrintf("Working: %s\n", (ULONG)msg);
+	char *buf = ArenaAlloc(ctx->arena, 1024);
+	ULONG pos = 0;
+	UWORD i;
+
+	if (!buf)
+		return (STRPTR)"";
+	for (i = 1; i < call->nchild; i++) {
+		STRPTR s = Eval(ctx, call->u.children[i]);
+		while (*s && pos < 1023)
+			buf[pos++] = *s++;
+	}
+	buf[pos] = '\0';
+	NILogPrintf("Working: %s\n", (ULONG)buf);
 	Flush(Output());
-	return msg;
+	UI_Working((STRPTR)buf);
+	return (STRPTR)buf;
 }
 
 /* Per the real, public Installer.guide's "ds_debug" node: "(debug

@@ -9,6 +9,7 @@
 
 static BPTR  logFH = 0;
 static char  logPath[200];
+static BOOL  consoleOn = TRUE;
 
 /* ds_Days (days since 1978-01-01) -> y/m/d, no leap-second fuss needed */
 static VOID DaysToYMD(ULONG days, ULONG *y, ULONG *m, ULONG *d)
@@ -77,6 +78,25 @@ VOID NILogClose(VOID)
 	if (logFH) { Close(logFH); logFH = 0; }
 }
 
+VOID NILogNone(VOID)
+{
+	if (!logFH) return;
+	NILogClose();
+	DeleteFile((STRPTR)logPath);
+}
+
+VOID NILogPrinter(VOID)
+{
+	static const char prt[] = "PRT:";
+	ULONG i;
+	NILogNone();
+	logFH = Open((STRPTR)prt, MODE_NEWFILE);
+	for (i = 0; i < sizeof(prt); i++) logPath[i] = prt[i];
+}
+
+VOID NILogConsole(BOOL on) { consoleOn = on; }
+BOOL NILogConsoleOn(VOID)  { return consoleOn; }
+
 STRPTR NILogPath(VOID)
 {
 	return logFH ? (STRPTR)logPath : NULL;
@@ -88,7 +108,7 @@ VOID NILogPrintf(STRPTR fmt, ...)
 {
 	APTR args = (APTR)((ULONG)&fmt + sizeof(fmt));
 	BPTR out = Output();
-	if (out) { VFPrintf(out, fmt, args); }
+	if (out && consoleOn) { VFPrintf(out, fmt, args); }
 	if (logFH) { VFPrintf(logFH, fmt, args); Flush(logFH); }
 }
 

@@ -12,7 +12,7 @@
 #include "parser.h"
 #include "eval.h"
 #include "env.h"
-#include "userlevel_window.h"
+#include "ui.h"
 #include "../lib/niapi.h"
 #include "nilog.h"
 #include "answerfile.h"
@@ -149,6 +149,111 @@ static VOID DerivePkgName(STRPTR scriptPath, char *out, ULONG outSize)
 	out[len] = '\0';
 }
 
+struct RunOptions runOptions;
+
+LONG ParseUserLevel(STRPTR s)
+{
+	if (s && StrEqCI(s, (STRPTR)"EXPERT")) return 2;
+	if (s && (StrEqCI(s, (STRPTR)"AVERAGE") || StrEqCI(s, (STRPTR)"INTERMEDIATE"))) return 1;
+	return 0;
+}
+
+/* Does the script have a (welcome ...) anywhere? */
+static BOOL HasWelcome(struct SExpr *e)
+{
+	UWORD i;
+	if (!e || e->type != SX_LIST || !e->nchild)
+		return FALSE;
+	if (e->u.children[0]->type == SX_SYMBOL && StrEqCI(e->u.children[0]->u.text, (STRPTR)"welcome"))
+		return TRUE;
+	for (i = 0; i < e->nchild; i++)
+		if (HasWelcome(e->u.children[i]))
+			return TRUE;
+	return FALSE;
+}
+
+/* The two startup screens: always offered, whatever level the icon asks for.
+ * Someone who picks Novice is not asked about pretending and logging. */
+BOOL StartupScreens(struct EvalCtx *ctx, STRPTR welcome)
+{
+	LONG level = ctx->defLevel, pretend = 0, r;
+	LONG logTo = runOptions.noLog ? UI_LOG_NONE : UI_LOG_FILE;
+
+	if (!UI_IsOpen())
+		return TRUE;
+	r = UI_AskLevel(welcome, ctx->minLevel, &level);
+	if (r == UI_OK && level > 0)
+		r = UI_AskOptions(!runOptions.noPretend, !runOptions.noPrint, &pretend, &logTo);
+	if (r == UI_ABORT) {
+		NILogOnly("[startup screens] -> Abort\n");
+		AbortByUser(ctx);
+		return FALSE;
+	}
+	EnvSet(ctx->env, (STRPTR)"@user-level", FormatNumber(ctx->arena, level));
+	EnvSet(ctx->env, (STRPTR)"@pretend", (STRPTR)(pretend ? "1" : "0"));
+	ctx->pretend = pretend != 0;
+	if (level == 0)
+		;                       /* not asked: a log file, always */
+	else if (logTo == UI_LOG_NONE)
+		NILogNone();
+	else if (logTo == UI_LOG_PRINTER)
+		NILogPrinter();
+	NILogOnly("[user level] -> %ld (0 novice, 1 average, 2 expert)%s\n", (ULONG)level,
+		(ULONG)(STRPTR)(pretend ? ", pretending" : ""));
+	return TRUE;
+}
+
+/* A problem before the script could even start. */
+static VOID CannotRun(STRPTR what, STRPTR name)
+{
+	char text[NI_MAX_PATH + 60];
+	ULONG n = 0;
+	STRPTR p;
+	NILogPrintf("%s: %s\n", (ULONG)what, (ULONG)name);
+	for (p = what; *p && n < 50; ) text[n++] = *p++;
+	text[n++] = '\n';
+	for (p = name; *p && n < sizeof(text) - 1; ) text[n++] = *p++;
+	text[n] = '\0';
+	UI_Notice((STRPTR)"Sorry... an Error Has Occurred!", (STRPTR)text);
+}
+
+/* The closing report. */
+static VOID FinalReport(struct EvalCtx *ctx)
+{
+	char text[2 * NI_MAX_PATH + 200], real[NI_MAX_PATH];
+	STRPTR parts[8], p, dest = EnvGet(ctx->env, (STRPTR)"@default-dest");
+	BPTR lock;
+	UWORD i, k = 0;
+	ULONG n = 0;
+
+	if (dest && dest[0] && VolumeExists(dest) && (lock = Lock(dest, ACCESS_READ))) {
+		if (NameFromLock(lock, (STRPTR)real, sizeof(real)))
+			dest = (STRPTR)real;
+		UnLock(lock);
+	}
+	if (ctx->pretend)
+		parts[k++] = (STRPTR)"This was only pretending: nothing has been installed.";
+	else {
+		parts[k++] = (STRPTR)"Installation complete!\n";
+		if (dest && dest[0]) {
+			parts[k++] = EnvGet(ctx->env, (STRPTR)"@app-name");
+			parts[k++] = (STRPTR)" can be found in your \"";
+			parts[k++] = dest;
+			parts[k++] = (STRPTR)"\" drawer (or partition).";
+		}
+	}
+	p = NILogPath();
+	if (p && !StrEqCI(p, (STRPTR)"PRT:")) {
+		parts[k++] = (STRPTR)"\n(The installation log file is named \"";
+		parts[k++] = p;
+		parts[k++] = (STRPTR)"\".)";
+	}
+	for (i = 0; i < k; i++)
+		for (p = parts[i]; *p && n < sizeof(text) - 1; ) text[n++] = *p++;
+	text[n] = '\0';
+	UI_Final((STRPTR)text);
+}
+
 VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLevel)
 {
 	BPTR lock;
@@ -166,15 +271,19 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	struct NIEnv *env; /* arena-allocated, not a C-stack local -- see env.h's NI_ENV_MAX comment */
 	struct EvalCtx ctx;
 
+	if (!UI_Open(runOptions.fromIcon ? FilePart(scriptPath) : scriptPath))
+		NILogConsole(TRUE);     /* then the console has to do */
+
 	NewInstallBase = OpenLibrary((STRPTR)NEWINSTALL_LIBNAME, 0);
 	if (!NewInstallBase) {
-		NILogPrintf("Cannot open %s\n", (ULONG)(STRPTR)NEWINSTALL_LIBNAME);
+		CannotRun((STRPTR)"Cannot open", (STRPTR)NEWINSTALL_LIBNAME);
+		UI_Close();
 		return;
 	}
 
 	lock = Lock(scriptPath, ACCESS_READ);
 	if (!lock) {
-		NILogPrintf("Cannot find script: %s\n", (ULONG)scriptPath);
+		CannotRun((STRPTR)"Cannot find script", scriptPath);
 		goto closeLib;
 	}
 
@@ -214,7 +323,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	if (!fh) {
 		if (dirLock) UnLock(dirLock);
 		FreeMem(buf, (ULONG)size + 1);
-		NILogPrintf("Cannot open script: %s\n", (ULONG)scriptPath);
+		CannotRun((STRPTR)"Cannot open script", scriptPath);
 		goto closeLib;
 	}
 	Read(fh, buf, size);
@@ -232,8 +341,11 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 
 	FreeMem(buf, (ULONG)size + 1); /* fully tokenized into the arena by now, source no longer needed */
 
-	if (parser.error)
+	if (parser.error) {
 		NILogPrintf("Warning: script has a syntax error -- running what parsed before it.\n");
+		UI_Notice((STRPTR)"Please note...",
+			(STRPTR)"This script has a syntax error. Only the part before the error will be run.");
+	}
 
 	/* Prefer a launching icon's own APPNAME tooltype (real Installer.guide:
 	 * "Name of the application being installed... This MUST be given")
@@ -303,6 +415,9 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ctx.notedNoSubfolderDest = NULL;
 	ctx.exitMessage = NULL;
 	ctx.exitQuiet = FALSE;
+	ctx.foreachDepth = 0;
+	ctx.pretend = ctx.touched = FALSE;
+	UI_SetEnv(env);
 
 	/* @icon: per the real Installer.guide's "Pre-Defined Variables" node,
 	 * "the full pathname of the icon used to start the Installer... on a
@@ -330,6 +445,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	   unnamed ";BEGIN "/";END " block that SD_RevertDiff then refused to
 	   revert (empty marker), so AmiTCP's block survived every uninstall. */
 	EnvSet(env, (STRPTR)"@app-name", (appName && appName[0]) ? appName : (STRPTR)pkgName);
+	UI_SetApp((appName && appName[0]) ? appName : (STRPTR)pkgName);
 
 	/* @language: per the real Installer.guide's "Standard Invocation"/
 	 * "Pre-Defined Variables" nodes: a LANGUAGE tooltype "sets the
@@ -357,53 +473,16 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			EnvSet(env, (STRPTR)"@language", (STRPTR)langBuf);
 	}
 
-	/* @user-level: per the real Installer.guide's "Pre-Defined Variables"
-	 * node ("0 for novice, 1 for average, 2 for expert") and its own
-	 * invocation docs ("The Default is NOVICE") -- this interpreter has
-	 * no separate NOVICE-mode auto-answer behavior of its own (it always
-	 * prompts), so this only matters for scripts that branch on
-	 * @user-level directly (e.g. ClassAct2Demo's `(= @user-level 2)`
-	 * expert-mode re-prompt check) -- previously unset entirely, reading
-	 * back as "" (never equal to any of the documented 0/1/2 checks).
-	 * userLevel (from a launching icon's DEFUSER/MINUSER tooltype, a
-	 * NOVICE/AVERAGE/EXPERT string) overrides the "0" default if given
-	 * -- see main.c's RunFromWorkbench. */
-	{
-		LONG defaultLevel = 0;
-		LONG chosenLevel;
-		enum UserLevelResult ulr;
-
-		if (userLevel && userLevel[0]) {
-			if (StrEqCI(userLevel, (STRPTR)"AVERAGE")) defaultLevel = 1;
-			else if (StrEqCI(userLevel, (STRPTR)"EXPERT")) defaultLevel = 2;
-		}
-
-		/* Per the user's own explicit direction (task #8 of the
-		 * GUI-polish backlog): real Installer ALWAYS shows its own
-		 * "Set Installation Mode" screen at the very start of every
-		 * install -- this interpreter previously just silently adopted
-		 * whatever a launching icon's DEFUSER tooltype said (or Novice,
-		 * with no icon at all) with no way to pick anything else
-		 * interactively. Always shown, matching this codebase's
-		 * established "always ask, never auto-skip" philosophy (see
-		 * prim_startup.c/prim_control.c's own comments on the same
-		 * point) rather than trying to replicate real Installer's own
-		 * user-level-based suppression rules. Fail-open to defaultLevel
-		 * (no popup, no abort) if the window genuinely can't be set up
-		 * -- a missing intuition/gadtools library shouldn't block a
-		 * real install. */
-		ulr = ShowUserLevelWindow(defaultLevel, &chosenLevel);
-		if (ulr == USERLEVEL_ABORTED) {
-			NILogPrintf("%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
-			ArenaFree(&arena);
-			goto closeLib;
-		}
-		if (ulr != USERLEVEL_OK)
-			chosenLevel = defaultLevel;
-
-		EnvSet(env, (STRPTR)"@user-level", FormatNumber(&arena, chosenLevel));
-		NILogOnly("[user level] -> %ld (0 novice, 1 average, 2 expert)\n", (ULONG)chosenLevel);
-	}
+	/* @user-level (0 novice, 1 average, 2 expert): the DEFUSER/MINUSER
+	 * tooltype or argument until the startup screen has been answered.
+	 * Which questions are asked does not depend on it here -- this
+	 * interpreter always asks -- but scripts look at it themselves. */
+	ctx.defLevel = ParseUserLevel(userLevel);
+	ctx.minLevel = runOptions.minLevel;
+	if (ctx.defLevel < ctx.minLevel)
+		ctx.defLevel = ctx.minLevel;
+	EnvSet(env, (STRPTR)"@user-level",
+		FormatNumber(&arena, UI_IsOpen() ? ctx.minLevel : ctx.defLevel));
 
 	/* @installer-version: per the real Installer.guide's "Pre-Defined
 	 * Variables" node, "An integer representing the current version of
@@ -433,7 +512,14 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * askdir's own initial drawer path, not a sensible location.
 	 * Matches every real script's own observed convention of defaulting
 	 * to SYS: for a from-scratch install. */
-	EnvSet(env, (STRPTR)"@default-dest", (STRPTR)"SYS:");
+	{       /* the boot volume by its own name, as the original has it */
+		static char boot[NI_MAX_NAME];
+		BPTR lock = Lock((STRPTR)"SYS:", ACCESS_READ);
+		if (!lock || !NameFromLock(lock, (STRPTR)boot, sizeof(boot)))
+			CopyMem("SYS:", boot, 5);
+		if (lock) UnLock(lock);
+		EnvSet(env, (STRPTR)"@default-dest", (STRPTR)boot);
+	}
 
 	/* Remaining pre-defined variables from the guide's "Pre-Defined
 	 * Variables" node, previously never initialized at all -- an unset
@@ -441,8 +527,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * (a `(if @pretend ...)` check would see the TEXT "@pretend"), so
 	 * every documented variable gets a real value even where the
 	 * matching feature is inert in this interpreter:
-	 * - @pretend: always 0 -- PRETEND mode isn't implemented, nothing
-	 *   is ever pretended.
+	 * - @pretend: 1 once "Pretend to Install" was chosen.
 	 * - @ioerr: last DOS error; kept up to date by run/execute/rexx
 	 *   (see prim_escape.c) per the guide's V42 note.
 	 * - @error-msg / @special-msg: trap/onerror error-text plumbing;
@@ -451,9 +536,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 *   top comment).
 	 * - @execute-dir: honored by run/execute as the child's current
 	 *   directory when set (see prim_escape.c).
-	 * - @abort-button: replacement text for the Abort gadget;
-	 *   initialized empty (reading it is safe; the GUI windows don't
-	 *   consume it yet).
+	 * - @abort-button: replacement text for the Abort button.
 	 * - @each-name/@each-type: foreach's loop variables, "" outside
 	 *   any loop rather than self-evaluating literal text.
 	 * - @askXXX-help/@copyXXX-help/...: the documented default help
@@ -486,7 +569,14 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		goto closeLib;
 	}
 
-	NILogPrintf("Installing %s...\n", (ULONG)(STRPTR)pkgName);
+	ctx.welcomePending = FALSE;
+	for (i = 0; i < count && !ctx.welcomePending; i++)
+		ctx.welcomePending = HasWelcome(program[i]);
+	if (!ctx.welcomePending)
+		StartupScreens(&ctx, NULL);
+
+	if (!ctx.done)
+		NILogPrintf("Installing %s...\n", (ULONG)(STRPTR)pkgName);
 	for (i = 0; i < count && !ctx.done; i++) {
 		Eval(&ctx, program[i]);
 		if (ctx.lastFailed) {
@@ -507,6 +597,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	if (ctx.exitMessage) {
 		NILogPrintf("%s\n", (ULONG)ctx.exitMessage);
 		Flush(Output());
+		UI_Final(ctx.exitMessage);
 	}
 
 	if (ctx.success || !ctx.done) {
@@ -515,11 +606,21 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		 * end" a meaningful failure distinct from "ran off the end
 		 * after complete", and either way what's on disk is real and
 		 * should stay tracked. */
-		if (NI_CommitInstall(ctx.session)) {
+		if (ctx.pretend) {
+			/* nothing was done, so there is nothing to keep on record */
+			NI_RollbackAbortedInstall(ctx.session);
+			NILogPrintf("%s: only pretended, nothing installed.\n", (ULONG)(STRPTR)pkgName);
 			if (!ctx.exitQuiet)
+				FinalReport(&ctx);
+		} else if (NI_CommitInstall(ctx.session)) {
+			if (!ctx.exitQuiet) {
 				NILogPrintf("%s installed.\n", (ULONG)(STRPTR)pkgName);
+				FinalReport(&ctx);
+			}
 		} else {
 			NILogPrintf("Warning: %s ran, but the manifest failed to commit.\n", (ULONG)(STRPTR)pkgName);
+			UI_Notice((STRPTR)"Please note...",
+				(STRPTR)"The software was installed, but the record needed to uninstall it could not be saved.");
 		}
 	} else {
 		/* Per the user's own explicit direction: an abort (whether from
@@ -533,7 +634,15 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 		 * Same EasyRequestArgs Yes|No convention as askbool (rightmost
 		 * gadget = 0 = "No"). */
 		BOOL rollback = FALSE;
-		struct Library *IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
+		struct Library *IntuitionBase = NULL;
+		if (!ctx.touched)
+			rollback = TRUE;        /* nothing to ask about yet */
+		else if (UI_IsOpen())
+			rollback = UI_YesNo((STRPTR)"The installation was aborted.",
+				(STRPTR)"Do you want everything that was installed so far to be removed again?\n\n"
+				"If you answer \"No\" it is kept, and NewInstall UNINSTALL can still remove it later.");
+		else
+			IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
 		if (IntuitionBase) {
 			struct EasyStruct es;
 			char promptBuf[300];
@@ -552,11 +661,13 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 			rollback = EasyRequestArgs(NULL, &es, NULL, NULL) != 0;
 			CloseLibrary(IntuitionBase);
 		}
-		NILogOnly("[rollback requester] -> %s\n", (ULONG)(STRPTR)(rollback ? "Yes" : "No"));
+		if (ctx.touched)
+			NILogOnly("[rollback requester] -> %s\n", (ULONG)(STRPTR)(rollback ? "Yes" : "No"));
 
 		if (rollback) {
 			NI_RollbackAbortedInstall(ctx.session);
-			NILogPrintf("%s installation aborted -- rolled back.\n", (ULONG)(STRPTR)pkgName);
+			NILogPrintf(ctx.touched ? (STRPTR)"%s installation aborted -- rolled back.\n"
+				: (STRPTR)"%s installation aborted.\n", (ULONG)(STRPTR)pkgName);
 		} else {
 			NI_AbortInstall(ctx.session);
 			NILogPrintf("%s installation aborted -- kept what was installed so far (LIST flags it; UNINSTALL %s reverts it).\n",
@@ -567,6 +678,7 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	ArenaFree(&arena);
 
 closeLib:
+	UI_Close();
 	AF_End();
 	if (NILogPath())
 		NILogPrintf("Log: %s\n", (ULONG)NILogPath());

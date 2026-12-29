@@ -40,9 +40,7 @@
 #include <proto/asl.h>
 
 #include "eval.h"
-#include "askdir_window.h"
-#include "askoptions_window.h"
-#include "radiochoice_window.h"
+#include "ui.h"
 #include "../lib/niapi.h"
 #include "nilog.h"
 
@@ -245,6 +243,22 @@ static VOID ShowPromptAlert(STRPTR prompt)
 	CloseLibrary(IntuitionBase);
 }
 
+/* Where a drawer or file page starts: the script's default, or SYS: when it
+ * has none or that is on a volume that is not there. */
+static char *StartPath(struct EvalCtx *ctx, STRPTR def)
+{
+	char *path = ArenaAlloc(ctx->arena, NI_MAX_PATH);
+	ULONG i;
+	if (!path)
+		return NULL;
+	if (!def || !def[0] || !VolumeExists(def))
+		def = (STRPTR)"SYS:";
+	for (i = 0; def[i] && i < NI_MAX_PATH - 1; i++)
+		path[i] = def[i];
+	path[i] = '\0';
+	return path;
+}
+
 STRPTR PrimAskfile(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -252,6 +266,19 @@ STRPTR PrimAskfile(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR result = def ? def : (STRPTR)"";
 	struct Library *AslBase;
 	APTR req;
+
+	if (UI_IsOpen()) {
+		char *path = StartPath(ctx, def);
+		if (!path)
+			return result;
+		if (UI_AskFile(prompt ? prompt : (STRPTR)"Please select a file", FindKeywordArg(ctx, call, (STRPTR)"help"),
+				path, NI_MAX_PATH) == UI_ABORT) {
+			AbortByUser(ctx);
+			return result;
+		}
+		ctx->lastAskDirResult = (STRPTR)path;
+		return (STRPTR)path;
+	}
 
 	ShowPromptAlert(prompt);
 
@@ -313,8 +340,8 @@ STRPTR PrimAskfile(struct EvalCtx *ctx, struct SExpr *call)
  * insert-volume requester real Installer avoids by falling back to
  * SYS: instead. A path with no colon at all (already relative/local)
  * is treated as "fine, nothing to validate". Declared in eval.h and
- * non-static: the custom askdir window (askdir_window.c) needs this
- * same check too, and its hardcoded well-known-assigns list is hard-won
+ * non-static: other files need this same check too, and its hardcoded
+ * well-known-assigns list is hard-won
  * knowledge that must not risk drifting between two copies. */
 BOOL VolumeExists(STRPTR path)
 {
@@ -387,10 +414,8 @@ BOOL VolumeExists(STRPTR path)
 }
 
 /* Fallback path: the original prompt-alert-then-ASL-requester
- * implementation, kept for when AskDirWindow (askdir_window.c, the
- * real custom drawer-browser window matching real Installer's own
- * askdir dialog) can't even set up (missing intuition/gadtools library,
- * screen lock failure, etc) -- see PrimAskdir below. */
+ * implementation, kept for when the installation window (ui.c) could not be
+ * opened -- see PrimAskdir below. */
 static STRPTR PrimAskdirASL(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -456,47 +481,28 @@ static STRPTR PrimAskdirASL(struct EvalCtx *ctx, struct SExpr *call)
 	return result;
 }
 
-/* Per the user's own explicit direction (comparing against real
- * Installer 4.33's own askdir window: a persistent listview + Selected
- * Drawer field + Proceed/Parent Drawer/Show Drives/Make New
- * Drawer/Abort/Help buttons, task #7 of the GUI-polish backlog) -- try
- * the real custom drawer-browser window first (askdir_window.c),
- * falling back to the old prompt-alert-then-ASL-requester path only if
- * the window genuinely couldn't be set up at all (missing library,
- * screen lock failure -- see AskDirResult's own comment). This keeps a
- * working install path even on a system where gadtools.library is
- * somehow unavailable, while defaulting to the better-matching window
- * everywhere else. */
+/* The page in the installation window, or the old prompt-then-ASL way when
+ * there is no window. */
 STRPTR PrimAskdir(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 	STRPTR help = FindKeywordArg(ctx, call, (STRPTR)"help");
 	STRPTR def = FindKeywordArg(ctx, call, (STRPTR)"default");
-	STRPTR outPath = NULL;
-	enum AskDirResult r = AskDirWindow(ctx, prompt, help, def, &outPath);
+	char *path;
 
-	if (r == ASKDIR_OK) {
-		ctx->lastAskDirResult = outPath;
-		return outPath;
-	}
-	if (r == ASKDIR_ABORTED) {
-		/* ctx->done/ctx->success are already set by AskDirWindow itself,
-		 * same convention as every other Abort gadget -- the returned
-		 * value doesn't really matter since the script is stopping. */
-		STRPTR result = def ? def : (STRPTR)"";
-		ctx->lastAskDirResult = result;
-		return result;
-	}
+	if (!UI_IsOpen() || !(path = StartPath(ctx, def)))
+		return PrimAskdirASL(ctx, call);
 
-	/* ASKDIR_SETUP_FAILED */
-	NILogPrintf("askdir: custom GUI unavailable, using file requester\n");
-	return PrimAskdirASL(ctx, call);
+	if (UI_AskDir(prompt ? prompt : (STRPTR)"Please select a drawer", help, path, NI_MAX_PATH) == UI_ABORT) {
+		AbortByUser(ctx);
+		path = (char *)(def ? def : (STRPTR)"");
+	}
+	ctx->lastAskDirResult = (STRPTR)path;
+	return (STRPTR)path;
 }
 
 /* Fallback path: the original button-per-choice EasyRequestArgs popup,
- * kept for when ShowRadioChoiceWindow (radiochoice_window.c, the real
- * radio-buttons-plus-Proceed-row window replacing this) can't even set
- * up. See PrimAskbool below. */
+ * kept for when the installation window (ui.c) could not be opened. See PrimAskbool below. */
 static STRPTR PrimAskboolEasy(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -579,20 +585,16 @@ static STRPTR PrimAskboolEasy(struct EvalCtx *ctx, struct SExpr *call)
 	return gadget == 1 ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
 }
 
-/* Per the user's own explicit direction (task #11, the last item of
- * the GUI-polish backlog): try the real radio-buttons-plus-Proceed-row
- * window first, falling back to the old button-per-choice popup only
- * if the window genuinely couldn't be set up. */
+/* The page in the installation window, or the old popup when there is no
+ * window. V42.6: an empty label hides the choice but keeps its number. */
 STRPTR PrimAskbool(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 	STRPTR help = FindKeywordArg(ctx, call, (STRPTR)"help");
-	STRPTR defStr = FindKeywordArg(ctx, call, (STRPTR)"default");
 	struct SExpr *choicesList = FindKeywordList(call, (STRPTR)"choices");
 	STRPTR posLabel = (STRPTR)"Yes", negLabel = (STRPTR)"No";
-	STRPTR labels[2];
-	LONG defaultIndex, outIndex = 0;
-	enum RadioChoiceResult r;
+	BOOL yes = TRUE;
+	LONG r;
 
 	/* Real Installer.guide: "`choices' - change the positive and
 	 * negative text. The defaults are `Yes' and `No'." First element is
@@ -601,24 +603,15 @@ STRPTR PrimAskbool(struct EvalCtx *ctx, struct SExpr *call)
 		posLabel = Eval(ctx, choicesList->u.children[1]);
 		negLabel = Eval(ctx, choicesList->u.children[2]);
 	}
-	labels[0] = posLabel;
-	labels[1] = negLabel;
 
-	/* Real Installer.guide's own default for askbool is 1 (true/yes) --
-	 * matches this interpreter's existing convention elsewhere. */
-	defaultIndex = (defStr && ParseNum(defStr) == 0) ? 1 : 0;
-
-	r = ShowRadioChoiceWindow(prompt, help, labels, 2, defaultIndex, &outIndex);
-	if (r == RADIOCHOICE_ABORTED) {
-		ctx->done = TRUE;
-		ctx->success = FALSE;
+	r = UI_AskBool(prompt ? prompt : (STRPTR)"Continue?", help, posLabel, negLabel, &yes);
+	if (r == UI_FAILED)
+		return PrimAskboolEasy(ctx, call);
+	if (r == UI_ABORT) {
+		AbortByUser(ctx);
 		return (STRPTR)"FALSE";
 	}
-	if (r != RADIOCHOICE_OK) {
-		NILogPrintf("askbool: custom GUI unavailable, using popup\n");
-		return PrimAskboolEasy(ctx, call);
-	}
-	return outIndex == 0 ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
+	return yes ? (STRPTR)"TRUE" : (STRPTR)"FALSE";
 }
 
 /* Clicking the console window's close gadget (see main.c's
@@ -636,6 +629,22 @@ STRPTR PrimAskstring(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
 	STRPTR def = FindKeywordArg(ctx, call, (STRPTR)"default");
 	char buf[256];
+
+	if (UI_IsOpen()) {
+		char *text = ArenaAlloc(ctx->arena, sizeof(buf));
+		ULONG i = 0;
+		if (!text)
+			return def ? def : (STRPTR)"";
+		if (def)
+			for (; def[i] && i < sizeof(buf) - 1; i++) text[i] = def[i];
+		text[i] = '\0';
+		if (UI_AskString(prompt ? prompt : (STRPTR)"Enter a value:", FindKeywordArg(ctx, call, (STRPTR)"help"),
+				NULL, text, sizeof(buf)) == UI_ABORT) {
+			AbortByUser(ctx);
+			return def ? def : (STRPTR)"";
+		}
+		return (STRPTR)text;
+	}
 
 	NILogPrintf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Enter a value:"));
 	NILogPrintf("[%s]: ", (ULONG)(STRPTR)(def ? def : (STRPTR)""));
@@ -669,6 +678,44 @@ STRPTR PrimAsknumber(struct EvalCtx *ctx, struct SExpr *call)
 		lo = def;
 	}
 
+	if (UI_IsOpen()) {
+		STRPTR help = FindKeywordArg(ctx, call, (STRPTR)"help");
+		char range[64];
+		ULONG n = 0, k;
+		BOOL haveRange = rangeList && rangeList->nchild >= 3;
+		STRPTR s, parts[4];
+
+		if (haveRange) {
+			parts[0] = (STRPTR)"Valid range is ";
+			parts[1] = FormatNumber(ctx->arena, lo);
+			parts[2] = (STRPTR)" to ";
+			parts[3] = FormatNumber(ctx->arena, hi);
+			for (k = 0; k < 4; k++)
+				for (s = parts[k]; *s && n < sizeof(range) - 1; ) range[n++] = *s++;
+			range[n] = '\0';
+		}
+		s = FormatNumber(ctx->arena, def);
+		for (k = 0; s[k]; k++) buf[k] = s[k];
+		buf[k] = '\0';
+		for (;;) {
+			BOOL number;
+			if (UI_AskString(prompt ? prompt : (STRPTR)"Enter a number:", help,
+					haveRange ? (STRPTR)range : NULL, buf, 12) == UI_ABORT) {
+				AbortByUser(ctx);
+				return FormatNumber(ctx->arena, def);
+			}
+			s = (STRPTR)buf;
+			if (*s == '-' || *s == '+') s++;
+			for (number = *s != '\0'; *s; s++)
+				if (*s < '0' || *s > '9') number = FALSE;
+			val = ParseNum((STRPTR)buf);
+			if (number && val >= lo && val <= hi)
+				return FormatNumber(ctx->arena, val);
+			UI_Notice((STRPTR)"Please try again...", !number ? (STRPTR)"That is not a number." :
+				haveRange ? (STRPTR)range : (STRPTR)"That number can't be used here.");
+		}
+	}
+
 	NILogPrintf("%s\n", (ULONG)(STRPTR)(prompt ? prompt : (STRPTR)"Enter a number:"));
 	NILogPrintf("[%ld]: ", (ULONG)def);
 	Flush(Output());
@@ -683,7 +730,7 @@ STRPTR PrimAsknumber(struct EvalCtx *ctx, struct SExpr *call)
 	return FormatNumber(ctx->arena, val);
 }
 
-#define ASKCHOICE_MAX 20
+#define ASKCHOICE_MAX 32
 
 /* Converted from a plain console type-a-number prompt to a real,
  * clickable EasyRequestArgs() dialog -- the same proven mechanism
@@ -707,9 +754,7 @@ STRPTR PrimAsknumber(struct EvalCtx *ctx, struct SExpr *call)
  * gadget) -- appended to the prompt text instead, so the information
  * is still conveyed even though the interaction differs slightly. */
 /* Fallback path: the original button-per-choice EasyRequestArgs popup,
- * kept for when ShowRadioChoiceWindow (radiochoice_window.c, the real
- * radio-buttons-plus-Proceed-row window replacing this) can't even set
- * up. See PrimAskchoice below. */
+ * kept for when the installation window (ui.c) could not be opened. See PrimAskchoice below. */
 static STRPTR PrimAskchoiceEasy(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -825,46 +870,34 @@ STRPTR PrimAskchoice(struct EvalCtx *ctx, struct SExpr *call)
 	struct SExpr *choicesList = FindKeywordList(call, (STRPTR)"choices");
 	LONG def = defStr ? ParseNum(defStr) : 0;
 	STRPTR labels[ASKCHOICE_MAX];
-	UWORD realIndex[ASKCHOICE_MAX];
-	UWORD visibleCount = 0;
-	LONG defaultVisibleIndex = 0;
-	LONG outIndex = 0;
-	enum RadioChoiceResult r;
-	UWORD i;
+	UWORD count = 0;
+	LONG picked = -1;                  /* the default, else the first shown */
+	LONG r;
 
-	if (choicesList) {
-		for (i = 1; i < choicesList->nchild && visibleCount < ASKCHOICE_MAX; i++) {
-			STRPTR label = Eval(ctx, choicesList->u.children[i]);
-			if (!label[0]) /* V42.6: empty label hides the choice, keeps its index */
-				continue;
-			if ((LONG)(i - 1) == def)
-				defaultVisibleIndex = visibleCount;
-			labels[visibleCount] = label;
-			realIndex[visibleCount++] = (UWORD)(i - 1);
+	if (choicesList)
+		while (count < ASKCHOICE_MAX && count + 1 < choicesList->nchild) {
+			labels[count] = Eval(ctx, choicesList->u.children[count + 1]);
+			if (labels[count][0] && (picked < 0 || count == def))
+				picked = count;
+			count++;
 		}
-	}
 
-	if (visibleCount == 0)
+	if (picked < 0)
 		return FormatNumber(ctx->arena, def);
 
-	r = ShowRadioChoiceWindow(prompt, help, labels, visibleCount, defaultVisibleIndex, &outIndex);
-	if (r == RADIOCHOICE_ABORTED) {
-		ctx->done = TRUE;
-		ctx->success = FALSE;
-		return FormatNumber(ctx->arena, def);
-	}
-	if (r != RADIOCHOICE_OK) {
-		NILogPrintf("askchoice: custom GUI unavailable, using popup\n");
+	r = UI_AskChoice(prompt ? prompt : (STRPTR)"Please choose:", help, labels, count, FALSE, &picked);
+	if (r == UI_FAILED)
 		return PrimAskchoiceEasy(ctx, call);
+	if (r == UI_ABORT) {
+		AbortByUser(ctx);
+		return FormatNumber(ctx->arena, def);
 	}
-	return FormatNumber(ctx->arena, realIndex[outIndex]);
+	return FormatNumber(ctx->arena, picked);
 }
 
 /* Fallback path: the original console/ReadConsoleLine-based "type the
- * numbers to check" implementation, kept for when ShowAskOptionsWindow
- * (askoptions_window.c, the real checkbox popup replacing this) can't
- * even set up (missing intuition/gadtools library, screen lock
- * failure) -- see PrimAskoptions below. */
+ * numbers to check" implementation, kept for when the installation
+ * window (ui.c) could not be opened -- see PrimAskoptions below. */
 static STRPTR PrimAskoptionsConsole(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -911,15 +944,10 @@ static STRPTR PrimAskoptionsConsole(struct EvalCtx *ctx, struct SExpr *call)
 	return FormatNumber(ctx->arena, (LONG)mask);
 }
 
-#define ASKOPTIONS_MAX 20
+#define ASKOPTIONS_MAX 32
 
-/* Per the user's own explicit direction (task #10 of the GUI-polish
- * backlog): try the real checkbox popup first, falling back to the old
- * console implementation only if the window genuinely couldn't be set
- * up. V42.6's "an empty choice string is hidden but keeps its bit
- * number" (same rule askchoice already implements) is handled the same
- * way here: bitIndex[] maps each VISIBLE checkbox back to its real bit
- * number, since an empty label can't become a usable checkbox at all. */
+/* The page in the installation window, or the old console way when there is
+ * no window. V42.6: an empty label hides the choice but keeps its bit. */
 STRPTR PrimAskoptions(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR prompt = FindKeywordArg(ctx, call, (STRPTR)"prompt");
@@ -928,37 +956,30 @@ STRPTR PrimAskoptions(struct EvalCtx *ctx, struct SExpr *call)
 	struct SExpr *choicesList = FindKeywordList(call, (STRPTR)"choices");
 	ULONG def = defStr ? (ULONG)ParseNum(defStr) : (ULONG)-1; /* guide: defaults to -1 = all checked */
 	STRPTR labels[ASKOPTIONS_MAX];
-	UWORD bitIndex[ASKOPTIONS_MAX];
 	UWORD count = 0;
-	ULONG outMask = def;
-	enum AskOptionsResult r;
-	UWORD i;
+	ULONG visible = 0;
+	LONG r, picked;
 
-	if (choicesList) {
-		for (i = 1; i < choicesList->nchild && count < ASKOPTIONS_MAX; i++) {
-			STRPTR label = Eval(ctx, choicesList->u.children[i]);
-			if (label[0]) {
-				labels[count] = label;
-				bitIndex[count] = (UWORD)(i - 1);
-				count++;
-			}
+	if (choicesList)
+		while (count < ASKOPTIONS_MAX && count + 1 < choicesList->nchild) {
+			labels[count] = Eval(ctx, choicesList->u.children[count + 1]);
+			if (labels[count][0])
+				visible |= 1UL << count;
+			count++;
 		}
-	}
 
-	if (count == 0)
+	if (!visible)
 		return FormatNumber(ctx->arena, (LONG)def);
 
-	r = ShowAskOptionsWindow(prompt, help, labels, bitIndex, count, def, &outMask);
-	if (r == ASKOPTIONS_ABORTED) {
-		ctx->done = TRUE;
-		ctx->success = FALSE;
-		return FormatNumber(ctx->arena, (LONG)def);
-	}
-	if (r != ASKOPTIONS_OK) {
-		NILogPrintf("askoptions: custom GUI unavailable, using console\n");
+	picked = (LONG)(def & visible);
+	r = UI_AskChoice(prompt ? prompt : (STRPTR)"Select any of the following:", help, labels, count, TRUE, &picked);
+	if (r == UI_FAILED)
 		return PrimAskoptionsConsole(ctx, call);
+	if (r == UI_ABORT) {
+		AbortByUser(ctx);
+		return FormatNumber(ctx->arena, (LONG)def);
 	}
-	return FormatNumber(ctx->arena, (LONG)outMask);
+	return FormatNumber(ctx->arena, picked);
 }
 
 STRPTR PrimAskdisk(struct EvalCtx *ctx, struct SExpr *call)
@@ -980,10 +1001,39 @@ STRPTR PrimAskdisk(struct EvalCtx *ctx, struct SExpr *call)
 	volColon[i++] = ':';
 	volColon[i] = '\0';
 
-	lock = Lock((STRPTR)volColon, ACCESS_READ);
+	{
+		struct Process *me = (struct Process *)FindTask(NULL);
+		APTR saved = me->pr_WindowPtr;
+		me->pr_WindowPtr = (APTR)-1L;
+		lock = Lock((STRPTR)volColon, ACCESS_READ);
+		me->pr_WindowPtr = saved;
+	}
 	if (lock) {
 		UnLock(lock);
 		return (STRPTR)"TRUE";
+	}
+
+	if (UI_IsOpen()) {
+		/* asks until the disk is there, or the user gives up */
+		STRPTR help = FindKeywordArg(ctx, call, (STRPTR)"help");
+		struct Process *me = (struct Process *)FindTask(NULL);
+		APTR saved = me->pr_WindowPtr;
+		BOOL wrong = FALSE;
+		me->pr_WindowPtr = (APTR)-1L;
+		do {
+			if (UI_AskDisk(prompt ? prompt : (STRPTR)"Please insert the required disk.", help, wrong) == UI_ABORT) {
+				AbortByUser(ctx);
+				break;
+			}
+			lock = Lock((STRPTR)volColon, ACCESS_READ);
+			wrong = TRUE;
+		} while (!lock);
+		me->pr_WindowPtr = saved;
+		if (lock) {
+			UnLock(lock);
+			return (STRPTR)"TRUE";
+		}
+		return (STRPTR)"FALSE";
 	}
 
 	{

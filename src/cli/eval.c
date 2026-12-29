@@ -11,6 +11,7 @@
 #include "eval.h"
 #include "nilog.h"
 #include "answerfile.h"
+#include "ui.h"
 
 /* prim_fs.c */
 extern STRPTR PrimMakedir(struct EvalCtx *ctx, struct SExpr *call);
@@ -372,6 +373,39 @@ static STRPTR EvalStringSubst(struct EvalCtx *ctx, struct SExpr *call)
 	return out;
 }
 
+BOOL Pretending(struct EvalCtx *ctx, struct SExpr *call)
+{
+	if (!ctx->pretend || FindFlag(call, (STRPTR)"safe"))
+		return FALSE;
+	NILogOnly("[pretend] (%s ...) not done\n", (ULONG)call->u.children[0]->u.text);
+	return TRUE;
+}
+
+VOID AbortByUser(struct EvalCtx *ctx)
+{
+	ctx->done = TRUE;
+	ctx->success = FALSE;
+}
+
+/* Statements that change the system.  The copy statements and startup look at
+ * Pretending() themselves, after their confirmation page. */
+static BOOL ChangesSystem(struct SExpr *call, STRPTR name, BOOL *own)
+{
+	static STRPTR names[] = {
+		(STRPTR)"copyfiles", (STRPTR)"copylib", (STRPTR)"startup",
+		(STRPTR)"makedir", (STRPTR)"rename", (STRPTR)"delete", (STRPTR)"textfile",
+		(STRPTR)"tooltype", (STRPTR)"makeassign", (STRPTR)"protect",
+		(STRPTR)"run", (STRPTR)"execute", (STRPTR)"rexx", NULL };
+	UWORD i;
+	for (i = 0; names[i]; i++)
+		if (StrEqCI(names[i], name)) {
+			*own = i < 3;
+			/* (protect <file>) only asks */
+			return !(StrEqCI(name, (STRPTR)"protect") && call->nchild < 3);
+		}
+	return FALSE;
+}
+
 static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR name;
@@ -403,7 +437,23 @@ static STRPTR EvalCall(struct EvalCtx *ctx, struct SExpr *call)
 
 	for (i = 0; PrimTable[i].name; i++) {
 		if (StrEqCI(PrimTable[i].name, name)) {
-			STRPTR r = PrimTable[i].handler(ctx, call);
+			STRPTR r;
+			BOOL own = FALSE;
+			if (ChangesSystem(call, name, &own)) {
+				if (!own && Pretending(ctx, call)) {
+					ctx->lastFailed = FALSE;
+					/* what success looks like: run & co. return 0,
+					 * makedir and the rest are rarely looked at */
+					return (name[0] == 'r' || name[0] == 'R' || name[0] == 'e' || name[0] == 'E') &&
+					       !StrEqCI(name, (STRPTR)"rename") ? (STRPTR)"0" : (STRPTR)"1";
+				}
+				if (!ctx->pretend) ctx->touched = TRUE;
+			}
+			r = PrimTable[i].handler(ctx, call);
+			if (!ctx->done && !UI_Poll()) {       /* Esc while working */
+				NILogOnly("[Esc] installation aborted by the user\n");
+				AbortByUser(ctx);
+			}
 			/* transcript: what every question was answered with */
 			if ((name[0] == 'a' || name[0] == 'A') && (name[1] == 's' || name[1] == 'S') &&
 			    (name[2] == 'k' || name[2] == 'K')) {
