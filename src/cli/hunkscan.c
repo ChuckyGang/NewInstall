@@ -96,7 +96,7 @@ static BOOL TryRomTagAt(UBYTE *hunk, LONG hunkSize, LONG hoff, LONG *verOut)
 	return TRUE;
 }
 
-LONG HunkScanVersion(UBYTE *buf, LONG size)
+LONG HunkScanVersion(UBYTE *buf, LONG size, BOOL *found)
 {
 	LONG pos = 0;
 	ULONG id = ReadLong(buf, size, &pos);
@@ -150,8 +150,10 @@ LONG HunkScanVersion(UBYTE *buf, LONG size)
 			for (hoff = 0; hoff + 26 <= hunkBytes; hoff += 2) {
 				if (buf[hunkStart + hoff] == 0x4A && buf[hunkStart + hoff + 1] == 0xFC) {
 					LONG verval;
-					if (TryRomTagAt(&buf[hunkStart], hunkBytes, hoff, &verval))
+					if (TryRomTagAt(&buf[hunkStart], hunkBytes, hoff, &verval)) {
+						*found = TRUE;
 						return verval;
+					}
 				}
 			}
 
@@ -246,11 +248,18 @@ static LONG SearchRest(STRPTR path, UBYTE *buf, ULONG size, LONG n)
 
 LONG GetFileVersionFromDisk(STRPTR path)
 {
+	BOOL found;
+	return FindFileVersion(path, &found);
+}
+
+LONG FindFileVersion(STRPTR path, BOOL *found)
+{
 	BPTR fh;
 	UBYTE *buf;
 	LONG n, hunkVer, packed;
 	ULONG size;
 
+	*found = FALSE;
 	fh = Open(path, MODE_OLDFILE);
 	if (!fh)
 		return 0;
@@ -273,13 +282,14 @@ LONG GetFileVersionFromDisk(STRPTR path)
 	}
 	buf[n] = '\0';
 
-	hunkVer = HunkScanVersion(buf, n);
+	hunkVer = HunkScanVersion(buf, n, found);
 
 	packed = FindVersionText(buf, n);
 	if (!packed && (ULONG)n == size - 1) packed = SearchRest(path, buf, size, n);
 	/* the RomTag's text can be in another hunk, and then the revision is not
 	 * known: the $VER text of the same version has it */
 	if (hunkVer && (packed >> 16) != (hunkVer >> 16)) packed = hunkVer;
+	if (packed) *found = TRUE;
 
 	FreeMem(buf, size);
 	return packed;

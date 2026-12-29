@@ -1159,6 +1159,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 	STRPTR dst;
 	ULONG opts;
 	LONG dstVer, srcVer;
+	BOOL hasVersion = FALSE;
 
 	if (!src || !destDir) {
 		RaiseError(ctx, NI_ERR_SCRIPT, 0, (STRPTR)"copylib without a source or dest", NULL);
@@ -1170,7 +1171,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		return (STRPTR)"";
 	}
 	/* the same version is there already: nothing to ask, nothing to do */
-	srcVer = GetFileVersionFromDisk(src);
+	srcVer = FindFileVersion(src, &hasVersion);
 	dst = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 	if (dst) {
 		JoinPath((char *)dst, destDir, newname ? newname : FilePart(src), (STRPTR)"");
@@ -1179,7 +1180,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 			return (STRPTR)"";
 	}
 	/* measured: what has no version is not copied, and that is no error */
-	if (!srcVer && KindOf(src)) {
+	if (!hasVersion && KindOf(src)) {
 		NILogOnly("[copylib] %s has no version, not copied\n", (ULONG)src);
 		return (STRPTR)"";
 	}

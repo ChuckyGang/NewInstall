@@ -35,7 +35,7 @@
  *      relocation record. If a given file doesn't follow this (a
  *      nonstandard link base, or the tag genuinely isn't found), this
  *      just returns 0 and PrimGetversion falls back further. */
-LONG HunkScanVersion(UBYTE *buf, LONG size);
+LONG HunkScanVersion(UBYTE *buf, LONG size, BOOL *found);
 
 /* Full pipeline for "what version is this file on disk": opens path,
  * reads the file, tries HunkScanVersion() first, then falls back to
@@ -47,5 +47,8 @@ LONG HunkScanVersion(UBYTE *buf, LONG size);
  * behavior) so this fairly substantial logic lives in exactly one
  * place. */
 LONG GetFileVersionFromDisk(STRPTR path);
+
+/* The same; *found is also set for a library whose version is 0. */
+LONG FindFileVersion(STRPTR path, BOOL *found);
 
 #endif /* HUNKSCAN_H */

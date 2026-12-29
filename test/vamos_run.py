@@ -341,6 +341,11 @@ def main():
         put(os.path.join(d, "a"), "a"); put(os.path.join(d, "a.info"), "icon")
         put(os.path.join(d, "lib"), "x$VER: lib 1.2 (1.1.2026)"); put(os.path.join(d, "dir", "one"), "1")
         put(os.path.join(d, "dir", "sub", "two"), "2")
+        # a library whose version is 0: not the same as one without a version
+        L = lambda *n: b"".join(x.to_bytes(4, "big") for x in n)
+        code = b"\x4a\xfc" + L(0, 40) + b"\x80\0\x09\0" + L(28, 28, 0) + b"\0\0" + b"zero\0\0\0\0" + b"\0" * 4
+        code += b"\0" * (-len(code) % 4)
+        open(os.path.join(d, "zero"), "wb").write(L(0x3f3, 0, 1, 0, 0, len(code) // 4, 0x3e9, len(code) // 4) + code + L(0x3f2))
         ss = os.path.join(SYS, "S", "Startup-Sequence")
         had = open(ss, encoding="latin-1").read() if os.path.exists(ss) else None
         put(ss, "old start\n")
@@ -355,7 +360,7 @@ def main():
             '(copyfiles (source "a") (if 0 (dest "SYS:ParOut/no") (dest "SYS:ParOut/els")) ((infos) (newname "neu")))\n'
             '(copyfiles (source "a") (dest "SYS:ParOut") (newname "SYS:ParOut/abs"))\n'
             '(copyfiles (source "a") (dest "") (newname "rel"))\n'
-            '(copylib (source "a") (dest "SYS:ParOut"))\n(copylib (source "lib") (dest "SYS:ParOut"))\n'
+            '(copylib (source "a") (dest "SYS:ParOut"))\n(copylib (source "lib") (dest "SYS:ParOut"))\n(copylib (source "zero") (dest "SYS:ParOut"))\n'
             '(run "C:Copy sys:par/dir SYS:ParOut/cmd ALL >NIL:")\n'
             '(run "C:Copy sys:par/a S:Startup-Sequence >NIL:")\n'
             '(startup "Par" (command "echo par"))\n(run "C:Copy SYS:S/User-Startup SYS:ParOut/us >NIL:")\n'
@@ -368,7 +373,7 @@ def main():
         get = lambda n: open(os.path.join(w, n)).read() if os.path.exists(os.path.join(w, n)) else None
         if get("log") != "x,y;z,y;": errs.append("procedure parameters: " + repr(get("log")))
         for n, there in (("i1/a.info", 1), ("i0/a", 1), ("i0/a.info", 0), ("nest/a", 1), ("no", 0),
-                         ("els/neu", 1), ("els/neu.info", 1), ("abs", 1), ("a", w == d), ("lib", 1)):
+                         ("els/neu", 1), ("els/neu.info", 1), ("abs", 1), ("a", w == d), ("lib", 1), ("zero", 1)):
             if os.path.exists(os.path.join(w, n)) != bool(there): errs.append(n + (" missing" if there else " is there"))
         ran = open(lib).read() == "a"
         if not ran: errs.append("the commands did not run")
