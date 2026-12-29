@@ -201,12 +201,55 @@ LONG HunkScanVersion(UBYTE *buf, LONG size)
 	return 0;
 }
 
+/* "$VER: name 1.2": exactly one space, a name, and then the first word that
+ * starts with a digit has to be <digits>.<digits> (measured). */
+static LONG FindVersionText(UBYTE *buf, LONG n)
+{
+	UBYTE *p = buf, *end = buf + n;
+	for (; p + 6 <= end; p++) {
+		UBYTE *q;
+		LONG ver = 0, rev = 0;
+		if (p[0] != '$' || p[1] != 'V' || p[2] != 'E' || p[3] != 'R' || p[4] != ':' || p[5] != ' ')
+			continue;
+		q = p + 6;
+		do {
+			while (q < end && *q > ' ') q++;        /* the name, or a word */
+			if (q >= end || *q != ' ') break;
+			while (q < end && *q == ' ') q++;
+		} while (q < end && *q > ' ' && (*q < '0' || *q > '9'));
+		if (q >= end || *q < '0' || *q > '9') continue;
+		while (q < end && *q >= '0' && *q <= '9') ver = ver * 10 + (*q++ - '0');
+		if (q + 1 >= end || *q != '.' || q[1] < '0' || q[1] > '9') continue;
+		for (q++; q < end && *q >= '0' && *q <= '9'; ) rev = rev * 10 + (*q++ - '0');
+		return (ver << 16) | (rev & 0xFFFF);
+	}
+	return 0;
+}
+
+/* A file too big for the memory: goes on after the first n bytes. */
+static LONG SearchRest(STRPTR path, UBYTE *buf, ULONG size, LONG n)
+{
+	BPTR fh = Open(path, MODE_OLDFILE);
+	LONG v = 0;
+	const LONG keep = 256;          /* the text may cross the border */
+	if (!fh) return 0;
+	if (n > keep) {
+		Seek(fh, n - keep, OFFSET_BEGINNING);
+		while (!v && (n = Read(fh, buf, size - 1)) > keep) {
+			v = FindVersionText(buf, n);
+			Seek(fh, -keep, OFFSET_CURRENT);
+		}
+	}
+	Close(fh);
+	return v;
+}
+
 LONG GetFileVersionFromDisk(STRPTR path)
 {
 	BPTR fh;
 	UBYTE *buf;
-	LONG n, hunkVer, packed = 0;
-	ULONG i, size;
+	LONG n, hunkVer, packed;
+	ULONG size;
 
 	fh = Open(path, MODE_OLDFILE);
 	if (!fh)
@@ -231,30 +274,12 @@ LONG GetFileVersionFromDisk(STRPTR path)
 	buf[n] = '\0';
 
 	hunkVer = HunkScanVersion(buf, n);
-	if (hunkVer) {
-		FreeMem(buf, size);
-		return hunkVer;
-	}
 
-	for (i = 0; i + 5 <= (ULONG)n; i++) {
-		if (buf[i] == '$' && buf[i + 1] == 'V' && buf[i + 2] == 'E' && buf[i + 3] == 'R' && buf[i + 4] == ':') {
-			STRPTR p = (STRPTR)&buf[i + 5];
-			STRPTR end = (STRPTR)&buf[n];
-			LONG ver = 0, rev = 0;
-			while (p < end && *p == ' ') p++;
-			while (p < end && *p != ' ' && *p) p++; /* skip the name token */
-			while (p < end && *p == ' ') p++;
-			while (p < end && *p >= '0' && *p <= '9')
-				ver = ver * 10 + (*p++ - '0');
-			if (p < end && *p == '.') {
-				p++;
-				while (p < end && *p >= '0' && *p <= '9')
-					rev = rev * 10 + (*p++ - '0');
-			}
-			packed = (ver << 16) | (rev & 0xFFFF);
-			break;
-		}
-	}
+	packed = FindVersionText(buf, n);
+	if (!packed && (ULONG)n == size - 1) packed = SearchRest(path, buf, size, n);
+	/* the RomTag's text can be in another hunk, and then the revision is not
+	 * known: the $VER text of the same version has it */
+	if (hunkVer && (packed >> 16) != (hunkVer >> 16)) packed = hunkVer;
 
 	FreeMem(buf, size);
 	return packed;

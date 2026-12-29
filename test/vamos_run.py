@@ -261,7 +261,8 @@ def main():
             '(copyfiles (source "mine.library") (dest "LIBS:"))\n'
             '(copyfiles (source "many") (dest "SYS:BigOut") (all))\n'
             '(startup "Big" (command "echo one\\n"))\n'
-            '(startup "Big ASL" (command "echo two\\n"))\n(complete)\n')
+            '(startup "Big ASL" (command "echo two\\n"))\n'
+            '(set nam "Late")(startup (prompt "x") (nam) (command "echo three\\n"))\n(complete)\n')
         open(os.path.join(d, "Other"), "w").write(
             '(copyfiles (source "both.library") (dest "LIBS:"))\n(complete)\n')
         errs = []
@@ -352,6 +353,7 @@ def main():
             '(copyfiles (source "a" (dest "SYS:ParOut/nest") (optional "nofail")))\n'
             '(copyfiles (source "a") (if 0 (dest "SYS:ParOut/no") (dest "SYS:ParOut/els")) ((infos) (newname "neu")))\n'
             '(copyfiles (source "a") (dest "SYS:ParOut") (newname "SYS:ParOut/abs"))\n'
+            '(copyfiles (source "a") (dest "") (newname "rel"))\\n'
             '(copylib (source "a") (dest "SYS:ParOut"))\n(copylib (source "lib") (dest "SYS:ParOut"))\n'
             '(run "C:Copy sys:par/dir SYS:ParOut/cmd ALL >NIL:")\n'
             '(run "C:Copy sys:par/a S:Startup-Sequence >NIL:")\n'
@@ -374,6 +376,7 @@ def main():
         if open(lib).read() != "old lib": errs.append("the file that a command overwrote is not back")
         if os.path.exists(os.path.join(SYS, "New.lib")): errs.append("New.lib left behind")
         if os.path.exists(os.path.join(w, "cmd")): errs.append("what a command unpacked was left behind")
+        if os.path.exists(os.path.join(d, 'rel')): errs.append('a file copied to the current drawer was left behind')
         if had is not None: open(ss, "w", encoding="latin-1").write(had)
         results.append(("parameters, and what commands do", errs, [], out))
 

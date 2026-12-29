@@ -546,7 +546,7 @@ static BOOL InWords(STRPTR *words, STRPTR name)
 }
 
 /* (infos), (dest ...) and so on: only of use inside a statement */
-static BOOL IsParameter(struct SExpr *e)
+BOOL IsParameter(struct SExpr *e)
 {
 	static STRPTR words[] = {
 		(STRPTR)"all", (STRPTR)"append", (STRPTR)"assigns", (STRPTR)"choices", (STRPTR)"command",

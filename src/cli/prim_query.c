@@ -487,8 +487,9 @@ STRPTR PrimGetassign(struct EvalCtx *ctx, struct SExpr *call)
 	dl = LockDosList(flags | LDF_READ);
 	{
 		struct DosList *entry = FindDosEntry(dl, name, flags);
-		found = entry && entry->dol_Type == DLT_DEVICE && entry->dol_misc.dol_handler.dol_Startup > 64;
-		if (entry && !found && entry->dol_Lock) {
+		found = entry && ((entry->dol_Type == DLT_VOLUME && entry->dol_Task) ||
+			(entry->dol_Type == DLT_DEVICE && entry->dol_misc.dol_handler.dol_Startup > 64));
+		if (entry && !found && entry->dol_Type != DLT_VOLUME && entry->dol_Lock) {
 			char *tmp = ArenaAlloc(ctx->arena, NI_MAX_PATH);
 			if (tmp && NameFromLock(entry->dol_Lock, (STRPTR)tmp, NI_MAX_PATH))
 				buf = tmp;
@@ -496,8 +497,8 @@ STRPTR PrimGetassign(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	UnLockDosList(flags | LDF_READ);
 
-	/* a device: the volume in it */
-	if (!*buf && (flags & LDF_DEVICES) && found) {
+	/* a device: the volume in it; a volume: itself */
+	if (!*buf && found) {
 		struct Process *me = (struct Process *)FindTask(NULL);
 		APTR saved = me->pr_WindowPtr;
 		char dev[NI_MAX_NAME + 1];

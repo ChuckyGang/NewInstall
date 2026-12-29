@@ -117,6 +117,7 @@ STRPTR FindKeywordArg(struct EvalCtx *ctx, struct SExpr *call, STRPTR keyword);
  * which FindKeywordArg can never match (it requires nchild >= 2). Just
  * TRUE/FALSE for whether the flag is present at all. */
 BOOL FindFlag(struct SExpr *call, STRPTR keyword);
+BOOL IsParameter(struct SExpr *e);
 /* Does the statement's (confirm <user-level>) apply at the current user level?
  * Without a level it means expert, as the guide says. */
 BOOL ConfirmWanted(struct EvalCtx *ctx, struct SExpr *call);

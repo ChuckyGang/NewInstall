@@ -292,10 +292,13 @@ STRPTR PrimStartup(struct EvalCtx *ctx, struct SExpr *call)
 	UWORD i;
 	BOOL foundAny = FALSE;
 
-	if (call->nchild < 2 || call->u.children[1]->type == SX_LIST) {
+	/* the name may be an expression, and may come after the parameters */
+	for (i = 1; i < call->nchild && IsParameter(call->u.children[i]); i++) ;
+	if (i >= call->nchild)
 		return (STRPTR)"";
-	}
-	marker = Eval(ctx, call->u.children[1]);
+	marker = Eval(ctx, call->u.children[i]);
+	if (!marker[0] || ctx->done)
+		return (STRPTR)"";
 
 	for (i = 1; i < call->nchild; i++) {
 		struct SExpr *child = call->u.children[i];

@@ -254,6 +254,24 @@ static char *StartPath(struct EvalCtx *ctx, STRPTR def)
 	return path;
 }
 
+/* Without (newpath) a drawer that is not there becomes the nearest one above
+ * it that is (measured). */
+static VOID ToExisting(char *path)
+{
+	struct Process *me = (struct Process *)FindTask(NULL);
+	APTR window = me->pr_WindowPtr;
+	me->pr_WindowPtr = (APTR)-1L;
+	for (;;) {
+		BPTR lock = Lock((STRPTR)path, ACCESS_READ);
+		char *part;
+		if (lock) { UnLock(lock); break; }
+		part = (char *)PathPart((STRPTR)path);
+		if (!*part) break;              /* only the volume is left */
+		*part = '\0';
+	}
+	me->pr_WindowPtr = window;
+}
+
 /* Novices are never asked anything: every question answers itself with the
  * script's own default. */
 static BOOL IsNovice(struct EvalCtx *ctx)
@@ -500,6 +518,7 @@ STRPTR PrimAskdir(struct EvalCtx *ctx, struct SExpr *call)
 
 	if (!UI_IsOpen() || !(path = StartPath(ctx, def)))
 		return PrimAskdirASL(ctx, call);
+	if (!FindFlag(call, (STRPTR)"newpath")) ToExisting(path);
 
 	if (UI_AskDir(prompt ? prompt : (STRPTR)"Please select a drawer", help, path, NI_MAX_PATH) == UI_ABORT) {
 		AbortByUser(ctx);

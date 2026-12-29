@@ -44,6 +44,7 @@ struct NISession {
 	ULONG backupNumber;
 	struct NIKnownFile *made;       /* drawers this installation has made */
 	BOOL  commandsRun;
+	struct DateStamp started;
 	struct NIWatched *watched;
 	BOOL  startupEdited;            /* S:User-Startup has our own lines */
 };

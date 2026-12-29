@@ -503,11 +503,17 @@ VOID RunScript(STRPTR scriptPath, STRPTR appName, STRPTR language, STRPTR userLe
 	 * self-evaluating-bareword fallback for an unset symbol/varref (see
 	 * eval.c's Eval()) made THAT literal text, "@default-dest", the
 	 * askdir's own initial drawer path, not a sensible location.
-	 * Matches every real script's own observed convention of defaulting
-	 * to SYS: for a from-scratch install. */
-	{       /* the boot volume by its own name, as the original has it */
+	 * Measured: Work: if there is such a volume, or else the boot volume
+	 * by its own name. */
+	{
 		static char boot[NI_MAX_NAME];
-		BPTR lock = Lock((STRPTR)"SYS:", ACCESS_READ);
+		struct Process *me = (struct Process *)FindTask(NULL);
+		APTR window = me->pr_WindowPtr;
+		BPTR lock;
+		me->pr_WindowPtr = (APTR)-1L;
+		lock = Lock((STRPTR)"Work:", ACCESS_READ);
+		me->pr_WindowPtr = window;
+		if (!lock) lock = Lock((STRPTR)"SYS:", ACCESS_READ);
 		if (!lock || !NameFromLock(lock, (STRPTR)boot, sizeof(boot)))
 			CopyMem("SYS:", boot, 5);
 		if (lock) UnLock(lock);

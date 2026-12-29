@@ -36,8 +36,33 @@ static BOOL StrEqCI(STRPTR a, STRPTR b)
 	}
 }
 
+/* Uninstalling runs in another drawer: a path without a volume or assign gets
+ * the current one put in front. */
+static STRPTR Absolute(STRPTR path, char *out)
+{
+	char dir[NI_MAX_PATH];
+	STRPTR p;
+	ULONG n;
+	BPTR lock;
+	BOOL ok;
+
+	for (p = path; *p; p++) if (*p == ':') return path;
+	n = (ULONG)(PathPart(path) - path);
+	if (n >= sizeof(dir)) return path;
+	CopyMem(path, dir, n);
+	/* "/x" is x in the parent drawer: PathPart() leaves out that slash */
+	if (n == 0 && *path == '/') dir[n++] = '/';
+	dir[n] = '\0';
+	lock = Lock((STRPTR)dir, ACCESS_READ);
+	if (!lock) return path;
+	ok = NameFromLock(lock, (STRPTR)out, NI_MAX_PATH) && AddPart((STRPTR)out, FilePart(path), NI_MAX_PATH);
+	UnLock(lock);
+	return ok ? (STRPTR)out : path;
+}
+
 BOOL NI_RecordDir(APTR session, STRPTR path)
 {
+	char full[NI_MAX_PATH];
 	struct NISession *sess = (struct NISession *)session;
 	char line[NI_LINE_SIZE];
 	ULONG pos = 0;
@@ -45,6 +70,7 @@ BOOL NI_RecordDir(APTR session, STRPTR path)
 
 	if (!sess || !path)
 		return FALSE;
+	path = Absolute(path, full);
 
 	/* The same directory (e.g. a shared LIBS: subdirectory several
 	 * copylib calls in one script all land in) recorded more than once
@@ -177,8 +203,11 @@ static BOOL RecordPair(struct NISession *sess, STRPTR type, STRPTR path, STRPTR 
 BOOL NI_RecordRename(APTR session, STRPTR oldPath, STRPTR newPath)
 {
 	struct NISession *sess = (struct NISession *)session;
+	char fullOld[NI_MAX_PATH], fullNew[NI_MAX_PATH];
 	if (!sess || !oldPath || !newPath)
 		return FALSE;
+	oldPath = Absolute(oldPath, fullOld);
+	newPath = Absolute(newPath, fullNew);
 	/* whoever overwrites it later has to know whose it is */
 	if (IsKnown(sess, oldPath)) AddKnown(sess, newPath);
 	return RecordPair(sess, (STRPTR)"RENAME", newPath, oldPath);
@@ -203,10 +232,11 @@ static BOOL KeepCopy(struct NISession *sess, STRPTR path, char *backup)
 LONG NI_SaveReplaced(APTR session, STRPTR path)
 {
 	struct NISession *sess = (struct NISession *)session;
-	char backup[64];
+	char backup[64], full[NI_MAX_PATH];
 
 	if (!sess || !path || !FileExists(path))
 		return NI_REPLACE_NONE;
+	path = Absolute(path, full);
 	if (!sess->knownRead) ReadKnown(sess);
 	if (IsKnown(sess, path))
 		return NI_REPLACE_NONE;
@@ -222,11 +252,12 @@ BOOL NI_RecordFile(APTR session, STRPTR path, ULONG flags, ULONG size, ULONG che
 {
 	struct NISession *sess = (struct NISession *)session;
 	char line[NI_LINE_SIZE];
-	char num[12];
+	char num[12], full[NI_MAX_PATH];
 	ULONG pos = 0;
 
 	if (!sess || !path)
 		return FALSE;
+	path = Absolute(path, full);
 	AddKnown(sess, path);
 	{
 		struct NIKnownFile *k = FindKnown(sess, path);
@@ -260,7 +291,7 @@ static BOOL StartsWithCI(STRPTR s, const char *upper)
 }
 
 /* 0: nothing there, 1: a file, 2: a drawer or a device */
-static UWORD KindAndSize(STRPTR path, ULONG *size)
+static UWORD KindAndSize(STRPTR path, ULONG *size, struct DateStamp *date)
 {
 	struct FileInfoBlock *fib = AllocDosObject(DOS_FIB, NULL);
 	BPTR lock = fib ? Lock(path, ACCESS_READ) : 0;
@@ -270,6 +301,7 @@ static UWORD KindAndSize(STRPTR path, ULONG *size)
 		if (Examine(lock, fib) && fib->fib_DirEntryType < 0) {
 			kind = 1;
 			*size = (ULONG)fib->fib_Size;
+			if (date) *date = fib->fib_Date;
 		}
 		UnLock(lock);
 	}
@@ -282,12 +314,15 @@ static VOID Watch(struct NISession *sess, STRPTR path)
 	struct NIWatched *w;
 	struct NIKnownFile *k = FindKnown(sess, path);
 	ULONG size = 0, pos = 0;
+	struct DateStamp date;
 	UWORD kind;
 
 	if (k && k->own) return;
 	for (w = sess->watched; w; w = w->next)
 		if (StrEqCI((STRPTR)w->path, path)) return;
-	kind = KindAndSize(path, &size);
+	kind = KindAndSize(path, &size, &date);
+	/* newer than the start: an earlier command has made it */
+	if (kind == 1 && CompareDates(&date, &sess->started) < 0) kind = 0;
 	if (kind == 2 || size > WATCH_MAX_SIZE) return;
 	w = AllocMem(sizeof(struct NIWatched), MEMF_CLEAR);
 	if (!w) return;
@@ -340,7 +375,7 @@ static VOID RecordWatched(struct NISession *sess)
 	struct NIWatched *w;
 	for (w = sess->watched; w; w = w->next) {
 		ULONG size = 0, sum = 0;
-		UWORD kind = KindAndSize((STRPTR)w->path, &size);
+		UWORD kind = KindAndSize((STRPTR)w->path, &size, NULL);
 		struct NIKnownFile *k = FindKnown(sess, (STRPTR)w->path);
 		BOOL changed = kind == 1 && FC_Checksum((STRPTR)w->path, &size, &sum) &&
 			(!w->backup[0] || size != w->size || sum != w->sum);
@@ -374,8 +409,10 @@ VOID NI_DrawerMade(APTR session, STRPTR path)
 {
 	struct NISession *sess = (struct NISession *)session;
 	struct NIKnownFile *k;
+	char full[NI_MAX_PATH];
 	ULONG len = 0;
 	if (!sess || !path) return;
+	path = Absolute(path, full);
 	while (path[len]) len++;
 	k = AllocMem(sizeof(struct NIKnownFile) + len, MEMF_ANY);
 	if (!k) return;
