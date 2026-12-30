@@ -1073,6 +1073,19 @@ static ULONG FileSize(STRPTR path)
 	return n > 0 ? (ULONG)n : 0;
 }
 
+/* The disk to copy from is not there: AmigaDOS asks for it, "Please insert
+ * volume ...", and goes on by itself when it is put in.  After Cancel the copy
+ * fails as usual.  Only for the source: a volume to copy to that is not there
+ * may be an optional one (MUI:), see SuppressVolumeRequests(). */
+static VOID AskForSourceDisk(STRPTR src)
+{
+	BPTR lock;
+	if (KindOf(src) || IoErr() != ERROR_DEVICE_NOT_MOUNTED) return;
+	NILogOnly("[disk] asking for the disk of %s\n", (ULONG)src);
+	lock = Lock(src, ACCESS_READ);
+	if (lock) UnLock(lock);
+}
+
 STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 {
 	STRPTR src = FindKeywordArg(ctx, call, (STRPTR)"source");
@@ -1097,6 +1110,7 @@ STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
 	}
 	pickCount = 0;
 	pickFiles = FALSE;
+	if (!ctx->pretend) AskForSourceDisk(src);
 	if (!ConfirmCopyOp(ctx, call, FALSE, src, newname, &destDir))
 		return destDir;
 	if (Pretending(ctx, call))
@@ -1170,6 +1184,7 @@ STRPTR PrimCopylib(struct EvalCtx *ctx, struct SExpr *call)
 		CopyFailed(ctx, opts, ERROR_DEVICE_NOT_MOUNTED, destDir);
 		return (STRPTR)"";
 	}
+	if (!ctx->pretend) AskForSourceDisk(src);
 	/* the same version is there already: nothing to ask, nothing to do */
 	srcVer = FindFileVersion(src, &hasVersion);
 	dst = ArenaAlloc(ctx->arena, NI_MAX_PATH);
