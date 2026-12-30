@@ -1073,17 +1073,54 @@ static ULONG FileSize(STRPTR path)
 	return n > 0 ? (ULONG)n : 0;
 }
 
-/* The disk to copy from is not there: AmigaDOS asks for it, "Please insert
- * volume ...", and goes on by itself when it is put in.  After Cancel the copy
- * fails as usual.  Only for the source: a volume to copy to that is not there
- * may be an optional one (MUI:), see SuppressVolumeRequests(). */
+/* TRUE if the disk of path is not in any drive.  Asks nothing. */
+static BOOL DiskMissing(STRPTR path)
+{
+	LONG err;
+	if (KindOf(path)) return FALSE;
+	err = IoErr();
+	return err == ERROR_DEVICE_NOT_MOUNTED || err == ERROR_NO_DISK;
+}
+
+/* The disk to copy from is not there: ask for it, and go on by itself as soon
+ * as it is, also when it is no floppy or an assign was made.  After Cancel the
+ * copy fails as usual.  Only for the source: a volume to copy to that is not
+ * there may be an optional one (MUI:), see SuppressVolumeRequests(). */
 static VOID AskForSourceDisk(STRPTR src)
 {
-	BPTR lock;
-	if (KindOf(src) || IoErr() != ERROR_DEVICE_NOT_MOUNTED) return;
+	struct Library *IntuitionBase;
+	struct EasyStruct es;
+	struct Window *req;
+	char text[NI_MAX_PATH + 40];
+	ULONG n, i;
+	LONG answer;
+
+	if (!DiskMissing(src)) return;
 	NILogOnly("[disk] asking for the disk of %s\n", (ULONG)src);
-	lock = Lock(src, ACCESS_READ);
-	if (lock) UnLock(lock);
+	IntuitionBase = OpenLibrary((STRPTR)"intuition.library", 37);
+	if (!IntuitionBase) return;
+
+	n = AddStr(text, 0, sizeof(text), (STRPTR)"Please insert volume\n");
+	for (i = 0; src[i] && src[i] != ':' && n < NI_MAX_PATH; i++) {
+		if (src[i] == '%') text[n++] = '%';     /* it is a format */
+		text[n++] = src[i];
+	}
+	text[n] = '\0';
+	AddStr(text, n, sizeof(text), (STRPTR)"\nin any drive");
+	es.es_StructSize = sizeof(struct EasyStruct);
+	es.es_Flags = 0;
+	es.es_Title = (STRPTR)"System Request";
+	es.es_TextFormat = (STRPTR)text;
+	es.es_GadgetFormat = (STRPTR)"Retry|Cancel";
+	req = BuildEasyRequestArgs(NULL, &es, 0, NULL);
+	if (req && req != (struct Window *)1) {
+		do {
+			Delay(TICKS_PER_SECOND / 2);
+			answer = SysReqHandler(req, NULL, FALSE);
+		} while (answer != 0 && DiskMissing(src));
+		FreeSysRequest(req);
+	}
+	CloseLibrary(IntuitionBase);
 }
 
 STRPTR PrimCopyfiles(struct EvalCtx *ctx, struct SExpr *call)
